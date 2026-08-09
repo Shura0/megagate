@@ -11,6 +11,8 @@ class MyHTMLParser(HTMLParser):
         self.link_text = ''
         self.mention = 0
         self.last_char = ''
+        self.link = ''
+        self.quotation = False
         HTMLParser.__init__(self)
 
     def handle_starttag(self, tag, attrs):
@@ -38,6 +40,11 @@ class MyHTMLParser(HTMLParser):
                 pass
         elif tag == 'br' or tag == 'p':
             self.OUT += "\n"
+            if self.quotation:
+                self.OUT += '> '
+        elif tag == 'blockquote':
+            self.quotation = True
+            self.OUT += '> '
         if tag == 'p':
             for attr in attrs:
                 if attr[0] == 'id' and attr[1] == 'toolbar':
@@ -57,6 +64,9 @@ class MyHTMLParser(HTMLParser):
             self.inside_link = 0
             self.link = ''
             return
+        if tag == 'blockquote':
+            self.quotation = False
+            self.OUT += '\n'
         if tag == 'p' and self.OFF:
             self.OFF = 0
         if self.OFF:
@@ -72,13 +82,13 @@ class MyHTMLParser(HTMLParser):
             data = re.sub(r'\n|\t', '', data)
             if self.inside_link:
                 if (
-                    data.startswith('#') or
-                    data.startswith('@') or
-                    self.link_text.startswith('#') or
-                    self.link_text.startswith('@') or
-                    self.mention or
-                    self.last_char == '#' or
-                    self.last_char == '@'
+                    data.startswith('#')
+                    or data.startswith('@')
+                    or self.link_text.startswith('#')
+                    or self.link_text.startswith('@')
+                    or self.mention
+                    or self.last_char == '#'
+                    or self.last_char == '@'
                 ):
                     self.link_text += data
                 else:

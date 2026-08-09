@@ -3,11 +3,8 @@
 import unittest
 from unittest.mock import patch, Mock
 import sys
-import csv
 import json
-from time import time
-from datetime import datetime
-from mastodon.return_types import Status, Context
+from mastodon.return_types import Status
 
 sys.path.append('../')
 
@@ -28,6 +25,7 @@ main.MYSQL_PASSWORD = 'test'
 
 main.USERS_DB = 'tests/users_test.db'
 
+
 def loadPost(filename: str) -> dict:
     with open("tests/data/" + filename) as f:
         data = f.read()
@@ -42,7 +40,7 @@ class TestNewPost(unittest.TestCase):
         cls.message_store = MysqlStore(
             main.MYSQL_HOST, main.MYSQL_PORT, main.MYSQL_DATABASE, main.MYSQL_USERNAME, main.MYSQL_PASSWORD)
         cls.message_store.drop_database()
-    
+
     def setUp(self):
         self.message_store = MysqlStore(
             main.MYSQL_HOST, main.MYSQL_PORT, main.MYSQL_DATABASE, main.MYSQL_USERNAME, main.MYSQL_PASSWORD)
@@ -53,7 +51,7 @@ class TestNewPost(unittest.TestCase):
         mastodon_user.mastodon = self.mastodon
         mastodon_user.jids = [XMPP_JID]
         main.mastodon_listeners[MASTODON_ID] = mastodon_user
-    
+
     def tearDown(self):
         self.message_store.disconnect()
 
@@ -95,6 +93,3 @@ class TestNewPost(unittest.TestCase):
             main.mastodon_post_status_process(XMPP_JID, in_reply_to_id='3091105-0', status="test message", visibility="public")
 
         mock_msg.send.assert_not_called()
-        
-        # message = self.message_store.get_messages_for_user_by_thread(MASTODON_ID, '3091106-0')
-        # self.assertEqual(2, len(message))

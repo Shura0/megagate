@@ -53,6 +53,8 @@ class Db:
             self.cursor.execute('ALTER TABLE Users ADD COLUMN receive_replies TEXT DEFAULT (1)')
             res = self.db.commit()
 
+        self.cursor.execute("PRAGMA table_info(Users)")
+        res = self.cursor.fetchall()
         flag = 1
         for r in res:
             if r['name'] == 'reply_quotation':
@@ -60,7 +62,7 @@ class Db:
         if flag:
             print("Old version of users base... Upgrading")
             self.cursor.execute('ALTER TABLE Users ADD COLUMN reply_quotation TEXT DEFAULT (0)')
-            res = self.db.commit()
+            self.db.commit()
 
     def get_user_by_jid(self, jid):
         self.cursor.execute('SELECT * FROM "Users" WHERE jid = (?)', [jid])
@@ -76,19 +78,6 @@ class Db:
         self.cursor.execute("SELECT * FROM 'Users' WHERE status != 'disabled' AND status != 'registration'")
         return self.cursor.fetchall()
 
-    def getTags(self):
-        self.cursor.execute("SELECT tag FROM 'Tags'")
-        # todo: add uniq
-        return self.cursor.fetchall()
-
-    def getSubscribersByTag(self, tag):
-        self.cursor.execute("SELECT * FROM Users INNER JOIN Tags USING (jid) WHERE Tags.tag = (?)", [tag,])
-        return self.cursor.fetchall()
-
-    def getTagsByJid(self, jid):
-        self.cursor.execute("SELECT tag FROM 'Tags' WHERE jid = (?)", [jid])
-        return self.cursor.fetchall
-
     def add_user(self, jid, mid, token):
         self.cursor.execute("SELECT jid FROM 'Users' WHERE jid = (?)", [jid])
         res = self.cursor.fetchall()
@@ -103,14 +92,6 @@ class Db:
                 return 0
         res = self.cursor.execute("INSERT INTO 'Users' (jid, mid, token, status) VALUES (?,?,?,'registration')", (jid, mid, token))
         self.db.commit()
-
-    def addTagToJid(self, tag, jid):
-        self.cursor.execute("SELECT jid FROM 'Tags' WHERE tag = (?) AND jid = (?)", (tag, jid))
-        res = self.cursor.fetchall()
-        if len(res) < 1:
-            self.cursor.execute("INSERT INTO 'Tags' (jid, tag) VALUES ( ?, ? )", (jid, tag))
-            self.db.commit()
-        print("user: " + jid + " subscribed to #" + tag)
 
     def set_status_by_jid(self, jid, status):
         self.cursor.execute("UPDATE 'Users' SET `status`=(?) WHERE jid = (?)", (status, jid))
@@ -130,10 +111,6 @@ class Db:
 
     def delUserByMid(self, mid):
         self.cursor.execute("DELETE FROM 'Users' WHERE mid= (?)", [mid])
-        self.db.commit()
-
-    def delTagByJid(self, tag, jid):
-        self.cursor.execute("DELETE FROM 'Tags' WHERE jid = (?) AND tag = (?)", (jid, tag))
         self.db.commit()
 
     def addAutoboostToJid(self, mid, jid):
@@ -172,10 +149,10 @@ class Db:
 
     def set_receive_replies_by_mid(self, mid, val):
         mid = mid.lower()
-        self.cursor.execute("UPDATE 'Users' SET `receive_replies`=(?) WHERE mid = (?)", (val, mid))
+        self.cursor.execute("UPDATE 'Users' SET receive_replies=(?) WHERE mid = (?)", (val, mid))
         self.db.commit()
 
     def set_quotation_by_mid(self, mid, val):
         mid = mid.lower()
-        self.cursor.execute("UPDATE 'Users' SET `reply_quotation`=(?) WHERE mid = (?)", (val, mid))
+        self.cursor.execute("UPDATE 'Users' SET reply_quotation=(?) WHERE mid = (?)", (val, mid))
         self.db.commit()
