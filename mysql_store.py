@@ -146,7 +146,7 @@ class MessageStore:
         print("Search for '" + text + "'")
         text = ("%" + text + "%")
         sql = "SELECT * FROM Messages WHERE message LIKE %s AND mid = %s AND feed = %s ORDER BY receive_time DESC, date DESC LIMIT 1"
-        print(f"SELECT * FROM Messages WHERE message LIKE {0} AND mid = {1} AND feed = {2} ORDER BY date DESC LIMIT 1".format(text, str(mid), str(feed)))
+        print("SELECT * FROM Messages WHERE message LIKE {} AND mid = {} AND feed = {} ORDER BY date DESC LIMIT 1".format(text, str(mid), str(feed)))
         cursor = self.db.cursor(dictionary=True)
         cursor.execute(sql, (text, str(mid), str(feed)))
         res = cursor.fetchone()
@@ -156,55 +156,65 @@ class MessageStore:
     def get_message_by_id(self, mid: str, id: str) -> dict:
         sql = "SELECT * FROM Messages WHERE id = %s AND mid = %s LIMIT 1"
         self.db.commit()
-        cursor = self.db.cursor(dictionary=True, buffered=True)
-        cursor.execute(sql, (str(id), str(mid)))
-        a = cursor.fetchone()
-        print("get_message_by_id for mid " + mid)
-        print(a)
-        print("==")
-        cursor.close()
-        return a
+        try:
+            cursor = self.db.cursor(dictionary=True, buffered=True)
+            cursor.execute(sql, (str(id), str(mid)))
+            a = cursor.fetchone()
+            print("get_message_by_id for mid " + mid)
+            print(a)
+            print("==")
+            return a
+        finally:
+            cursor.close()
 
     def get_message_by_id_not_in_home(self, mid: str, id: str) -> dict:
         self.db.commit()
         sql = "SELECT * FROM Messages WHERE id = %s AND mid = %s AND feed <> %s LIMIT 1"
-        cursor = self.db.cursor(dictionary=True, buffered=True)
-        cursor.execute(sql, (str(id), str(mid), 'home'))
-        a = cursor.fetchone()
-        print("get_message_by_id_not_in_home for mid " + mid)
-        print(a)
-        print("==")
-        cursor.close()
-        return a
+        try:
+            cursor = self.db.cursor(dictionary=True, buffered=True)
+            cursor.execute(sql, (str(id), str(mid), 'home'))
+            a = cursor.fetchone()
+            print("get_message_by_id_not_in_home for mid " + mid)
+            print(a)
+            print("==")
+            return a
+        finally:
+            cursor.close()
 
     def get_messages_for_user(self, mid):
         self.db.commit()
         sql = "SELECT id FROM Messages WHERE mid=%s AND feed=%s ORDER BY receive_time DESC, date DESC LIMIT 50"
-        cursor = self.db.cursor(dictionary=True, buffered=True)
-        cursor.execute(sql, (mid, 'home'))
-        a = cursor.fetchall()
-        cursor.close()
-        return [i['id'] for i in a]
+        try:
+            cursor = self.db.cursor(dictionary=True, buffered=True)
+            cursor.execute(sql, (mid, 'home'))
+            a = cursor.fetchall()
+            return [i['id'] for i in a]
+        finally:
+            cursor.close()
 
     def get_messages_for_user_by_index(self, mid: str, index: int) -> dict:
         sql = "SELECT * FROM Messages WHERE mid=%s AND feed=%s ORDER BY receive_time DESC, date DESC LIMIT 1 offset %s"
         self.db.commit()
-        cursor = self.db.cursor(dictionary=True, buffered=True)
-        cursor.execute(sql, (mid, 'home', index))
-        a = cursor.fetchone()
-        cursor.close()
-        return a
+        try:
+            cursor = self.db.cursor(dictionary=True, buffered=True)
+            cursor.execute(sql, (mid, 'home', index))
+            a = cursor.fetchone()
+            return a
+        finally:
+            cursor.close()
 
     def get_messages_for_user_by_thread(self, mid, feed):
         sql = "SELECT id FROM Messages WHERE mid=%s AND feed=%s ORDER BY receive_time DESC, date DESC"
         print("MYSQL get_messages_for_user_by_thread")
         print("SELECT id FROM Messages WHERE mid='{}' AND feed='{}' ORDER BY receive_time DESC, date DESC".format(str(mid), str(feed)))
-        self.db.commit()
-        cursor = self.db.cursor(dictionary=True, buffered=True)
-        cursor.execute(sql, (mid, str(feed)))
-        a = cursor.fetchall()
-        cursor.close()
-        return [i['id'] for i in a]
+        # self.db.commit()
+        try:
+            cursor = self.db.cursor(dictionary=True, buffered=True)
+            cursor.execute(sql, (mid, str(feed)))
+            a = cursor.fetchall()
+            return [i['id'] for i in a]
+        finally:
+            cursor.close()
 
     def del_messages_by_mid(self, mid):
         cursor = self.db.cursor(dictionary=True, buffered=True)

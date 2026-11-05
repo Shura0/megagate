@@ -14,7 +14,7 @@ import html_parser
 import config
 
 LOG_FILE = config.LOG_FILE
-TIMEOUT = 30
+TIMEOUT = 60
 
 
 def log(text: str):
@@ -318,6 +318,7 @@ class MastodonUser:
 
         print("added listener for", self.mastodon_id)
         self.listener.lastbeat = int(time())
+        self.listener.got_heartbeat = 0
         if update_queue:
             self.update_q = update_queue
         if notification_queue:
@@ -331,7 +332,7 @@ class MastodonUser:
         m = self.listener.process_update(status)
         self.update_q.put({'mid': self.mastodon_id, 'status': m, 'm': self})
         # mq.putMessage("m:" + self.mid, status_json)
-#        def process_update(data: dict, mastodon_id:str) -> dict:
+        # def process_update(data: dict, mastodon_id:str) -> dict:
 
     def on_notification(self, status):
         print("!NOTIFICATION to " + self.mastodon_id + ":")

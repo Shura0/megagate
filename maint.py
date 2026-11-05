@@ -15,6 +15,7 @@ import mastodon_listener
 from mysql_store import MessageStore
 from sqlite_store import MessageStore as SqliteStore
 from mastodon_listener import MastodonUser
+from text_util import make_quotation, detect_quotation
 import gxmpp
 import db
 import text_constants
@@ -167,7 +168,7 @@ async def process_notification(event):
             print("\n\n====")
             print(_m.to_dict())
             print("====\n\n\n")
-            if message_store.get_message_by_id(message['mid'], _m.id):
+            if _m.type != 'reblog' and message_store.get_message_by_id(message['mid'], _m.id):
                 print("message was already received before. Ignore")
                 continue
             
@@ -290,30 +291,21 @@ def process_xmpp_message_home(message):
                 mtype='chat',
                 mfrom='home@' + HOST)
             msg.send()
-    
+
     elif re.match(r'^(?:>|»)', body, re.I | re.MULTILINE):
+        quotation_with_text = detect_quotation(body)
         print("quotation")
-        strings = body.split('\n')
-        print(strings)
-        original_post = ''
-        while len(strings) > 0:
-            line = strings.pop(0)
-            q = re.search(r'^(?:>|») ?(.+)', line)
-            if q and q.group(1):
-                original_post += q.group(1) + '\n'
-            else:
-                strings.append(line)  # return a string back
-                break  # end of quotation
         print('Original post was:')
-        original_post = original_post.rstrip()
+        original_post = quotation_with_text["quotation"]
+        answer = quotation_with_text['text']
         print(original_post)
         print('answer text is:')
-        print("\n".join(strings))
+        print(answer)
         toot = message_store.find_message(original_post, user['mid'])
         if not toot:
             raise mastodon_listener.NotFoundError()
         message_id = toot['id']
-        command = "\n".join(strings)
+        command = answer
         print("command:" + command)
         print("message id:" + message_id)
         if command == '.' or command == '':  # get thread
@@ -466,27 +458,17 @@ def process_xmpp_message_thread(message):
         if len(body) > 2:  # Answer to post
             message_id = 0
             message_store = get_message_store()
-            if re.match(r'^(?:>|»)', body, re.I | re.MULTILINE):  # quotation
+            quotation_with_text = detect_quotation(body)
+            if quotation_with_text['quotation'] != None:
                 print("quotation in thread")
-                strings = body.split('\n')
-                print(strings)
-                original_post = ''
-                while len(strings) > 0:
-                    line = strings.pop(0)
-                    q = re.search(r'^(?:>|») ?(.+)', line)
-                    if q and q.group(1):
-                        original_post += q.group(1) + '\n'
-                    else:
-                        strings.insert(0, line)  # return a string back
-                        break  # end of quotation
                 print('Original post was:')
-                original_post = original_post.rstrip()
+                original_post = quotation_with_text['quotation']
                 print('"' + original_post + '"')
                 toot = message_store.find_message(original_post, user['mid'], feed=mid)
                 if not toot:
                     raise mastodon_listener.NotFoundError()
                 message_id = toot['id']
-                answer = "\n".join(strings)
+                answer = quotation_with_text['text']
 
             # toot=message_store.get_message_by_id(mid)
             try:  # Answer to last received message in the thread
@@ -1060,7 +1042,7 @@ def process_process():
                 sleep(2)
                 v.create_listener(update_queue, notification_queue)
             if result != 0:
-                print("focrce close by timeout")
+                print("force close by timeout")
                 v.stream.close()
         sleep(2)
     XMPP.send_offline(ADMIN_JID)
@@ -1203,8 +1185,23 @@ def _mastodon_process_reply_process(mid, message, tp='update'):
             my_message = message_store.get_message_by_id_not_in_home(mid, _m.id)
             if my_message or tp == 'notification':
                 return
+            
+            # TODO Add getting thread to looking for start message
+            message_store.add_message(
+                _m.text,
+                _m.url,
+                _m.from_mid,
+                _m.mentions,
+                _m.visibility,
+                _m.id,
+                mid,
+                _m.date,
+                _m.receive_time,
+                thread_id
+            )
         else:
-            if user_settings['receive_replies'] != '1':
+            if user_settings['receive_replies'] != '1' and tp != 'notification':
+                print("skipping update")
                 return
 
         stored_message = message_store.get_message_by_id_not_in_home(mid, _m.in_reply_to_id)
@@ -1212,8 +1209,69 @@ def _mastodon_process_reply_process(mid, message, tp='update'):
         if stored_message:
             thread_id = stored_message['feed']
             print("Got message! Thread " + thread_id)
+            if user_settings['reply_quotation']:
+                print("quotation is enabled")
+                mentions = stored_message['mentions'].lower().split(' ')
+                author = ''
+                try:
+                    author = mentions.pop(0)
+                except ValueError:
+                    pass
+                quotation = make_quotation(stored_message['message'])
+                msg = XMPP.plugin.get('xep_0461', 'BasePlugin').make_reply(
+                    reply_to=str(thread_id) + '@' + HOST,
+                    mbody=_m.text,
+                    reply_id=stored_message['id'],
+                    quoted_nick=author,
+                    fallback=quotation,
+                    mfrom=str(thread_id) + '@' + HOST,
+                    mtype='chat',
+                    mto=jid
+                )
+                msg['id'] = str(_m.id)
+                msg.send()
+                print("reply sent")
+
+                message_store.add_message(
+                    _m.text,
+                    _m.url,
+                    _m.from_mid,
+                    _m.mentions,
+                    _m.visibility,
+                    _m.id,
+                    mid,
+                    _m.date,
+                    _m.receive_time,
+                    thread_id
+                )
+
+                return
+
         else:
             if '@' + mid not in _m.mentions and tp != 'notification':
+                print("Reply. Reply receiving is enabled. Passing to user")
+
+                msg = XMPP.make_message(
+                    jid,
+                    _m.text,
+                    mfrom=str(thread_id) + '@' + HOST,
+                    mtype='chat')
+
+                msg['id'] = str(_m.id)
+                msg.send()
+
+                message_store.add_message(
+                    _m.text,
+                    _m.url,
+                    _m.from_mid,
+                    _m.mentions,
+                    _m.visibility,
+                    _m.id,
+                    mid,
+                    _m.date,
+                    _m.receive_time,
+                    thread_id
+                )
                 return
 
     else:
@@ -1271,13 +1329,21 @@ def mastodon_get_thread_process(jid, mes_x):
             mfrom=str(mes_x) + '@' + HOST)
         msg.send()
         return
+    except mastodon_listener.NotFoundError:
+        msg = XMPP.make_message(
+            jid,
+            "Message not found",
+            mtype='chat',
+            mfrom=str(mes_x) + '@' + HOST)
+        msg.send()
+        return
 
     if len(thread_messages) < 1:
         msg = XMPP.make_message(
             jid,
             "Message not found",
             mtype='chat',
-            mfrom=str(thread_messages[0].id) + '@' + HOST)
+            mfrom=str(mes_x) + '@' + HOST)
         msg.send()
 
         return
@@ -1298,19 +1364,14 @@ def mastodon_get_thread_process(jid, mes_x):
             _m.receive_time,
             thread_messages[0].id
         )
-        if user['reply_quotation'] == '0':
-            msg = XMPP.make_message(
-                jid,
-                _m.text,
-                mtype='chat',
-                mfrom=str(thread_messages[0].id) + '@' + HOST)
-        else:
-            pass
-            # msg = XMPP.plugin.get('xep_0461', 'BasePlugin').send_reply(
-            #     jid,
+        msg = XMPP.make_message(
+            jid,
+            _m.text,
+            mtype='chat',
+            mfrom=str(thread_messages[0].id) + '@' + HOST)
 
         msg['id'] = str(_m.id)
-        print(msg)        
+        print(msg)
         msg.send()
 
 

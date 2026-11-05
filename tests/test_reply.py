@@ -1,9 +1,8 @@
 #!/bin/env python3
 
 import unittest
-from unittest.mock import patch, Mock
+from unittest.mock import Mock
 import sys
-import csv
 import json
 from time import time
 from datetime import datetime
@@ -27,6 +26,7 @@ main.MYSQL_USERNAME = 'test'
 main.MYSQL_PASSWORD = 'test'
 main.USERS_DB = 'tests/users_test.db'
 
+
 def loadPost(filename: str) -> dict:
     with open("tests/data/" + filename) as f:
         data = f.read()
@@ -44,7 +44,7 @@ class TestNotification(unittest.TestCase):
         cls.message_store.drop_database()
         # cls.message_store = MysqlStore(
         #     main.MYSQL_HOST, main.MYSQL_PORT, main.MYSQL_DATABASE, main.MYSQL_USERNAME, main.MYSQL_PASSWORD)
-    
+
     def setUp(self):
         self.message_store = MysqlStore(
             main.MYSQL_HOST, main.MYSQL_PORT, main.MYSQL_DATABASE, main.MYSQL_USERNAME, main.MYSQL_PASSWORD)
@@ -73,12 +73,12 @@ class TestNotification(unittest.TestCase):
 
         # self.mastodon.status.return_value = Status(**post0)
         # self.mastodon.status_context.return_value = Context(**post0_context)
-        
+
         # Got update
         listener = main.mastodon_listeners[MASTODON_ID].listener
         m = listener.process_update(post1)
         main._mastodon_process_reply_process(MASTODON_ID, m, 'notification')
-        
+
         mock_xmpp.make_message.assert_called_once_with(
             XMPP_JID,
             "@https://mastodon.world/ap/users/115722092263279862:\n@test, @test Сколько раз наблюдал такое на форумах (в основном технических): пойдет тенденция в одну сторону — все начинают поддакивать. Через год почему-то качнется в другую — и те же самые участники начинают неистово защищать противоположную точку зрения.",
@@ -99,10 +99,17 @@ class TestNotification(unittest.TestCase):
 
     def test_02_reply_to_my_known_message(self):
 
-        mock_xmpp = Mock()
         mock_msg = Mock()
         mock_msg.__setitem__ = Mock()
-        mock_xmpp.make_message.return_value = mock_msg
+        mock_xmpp = Mock()
+        mock_plugin = Mock()
+
+        mock_msg.send = Mock()
+
+        mock_plugin.make_reply = Mock(return_value=mock_msg)
+
+        mock_xmpp.plugin = Mock()
+        mock_xmpp.plugin.get = Mock(return_value=mock_plugin)
 
         main.XMPP = mock_xmpp
 
@@ -127,21 +134,24 @@ class TestNotification(unittest.TestCase):
 
         # self.mastodon.status.return_value = Status(**post0)
         # self.mastodon.status_context.return_value = Context(**post0_context)
-        
+
         # Got update
         listener = main.mastodon_listeners[MASTODON_ID].listener
         m = listener.process_update(post1)
         main._mastodon_process_reply_process(MASTODON_ID, m, 'notification')
-        
-        mock_xmpp.make_message.assert_called_once_with(
-            XMPP_JID,
-            "@https://mastodon.world/ap/users/115722092263279862:\n@test, @test Сколько раз наблюдал такое на форумах (в основном технических): пойдет тенденция в одну сторону — все начинают поддакивать. Через год почему-то качнется в другую — и те же самые участники начинают неистово защищать противоположную точку зрения.",
+
+        mock_plugin.make_reply.assert_called_once_with(
+            reply_to='3091105-0@megagate.lenovo.myhome',
+            mbody="@https://mastodon.world/ap/users/115722092263279862:\n@test, @test Сколько раз наблюдал такое на форумах (в основном технических): пойдет тенденция в одну сторону — все начинают поддакивать. Через год почему-то качнется в другую — и те же самые участники начинают неистово защищать противоположную точку зрения.",
+            reply_id='3091105-0',
+            quoted_nick='@test@example.com',
+            fallback='start post',
             mfrom='3091105-0@megagate.lenovo.myhome',
-            mtype='chat'
+            mtype='chat',
+            mto='test@xmpp.org'
         )
 
         mock_msg.send.assert_called_once()
-        mock_msg.__setitem__.assert_called_once()
 
         message = self.message_store.get_messages_for_user(MASTODON_ID)
         self.assertEqual([], message)
@@ -150,10 +160,17 @@ class TestNotification(unittest.TestCase):
         self.assertEqual(2, len(message))
 
     def test_03_reply_to_known_message(self):
-        mock_xmpp = Mock()
         mock_msg = Mock()
         mock_msg.__setitem__ = Mock()
-        mock_xmpp.make_message.return_value = mock_msg
+        mock_xmpp = Mock()
+        mock_plugin = Mock()
+
+        mock_msg.send = Mock()
+
+        mock_plugin.make_reply = Mock(return_value=mock_msg)
+
+        mock_xmpp.plugin = Mock()
+        mock_xmpp.plugin.get = Mock(return_value=mock_plugin)
 
         main.XMPP = mock_xmpp
 
@@ -169,12 +186,16 @@ class TestNotification(unittest.TestCase):
         listener = main.mastodon_listeners[MASTODON_ID].listener
         m = listener.process_update(post2)
         main._mastodon_process_reply_process(MASTODON_ID, m, 'notification')
-        
-        mock_xmpp.make_message.assert_called_once_with(
-            XMPP_JID,
-            "@https://libranet.de/profile/wthinker:\n@Anonymous, @test @mamohin Это потому, что мир состоит в основном из право-левацких уклонистов. )",
+
+        mock_plugin.make_reply.assert_called_once_with(
+            reply_to='3091105-0@megagate.lenovo.myhome',
+            mbody="@https://libranet.de/profile/wthinker:\n@Anonymous, @test @mamohin Это потому, что мир состоит в основном из право-левацких уклонистов. )",
+            reply_id='3091105-1',
+            quoted_nick='@https://mastodon.world/ap/users/115722092263279862@example.com',
+            fallback='@https://mastodon.world/ap/users/115722',
             mfrom='3091105-0@megagate.lenovo.myhome',
-            mtype='chat'
+            mtype='chat',
+            mto='test@xmpp.org'
         )
 
         mock_msg.send.assert_called_once()
@@ -188,7 +209,45 @@ class TestNotification(unittest.TestCase):
 
         self.message_store.drop_database()
 
-    def test_04_update(self):
+    def test_04_reply_to_unknown_message(self):
+        mock_xmpp = Mock()
+        mock_msg = Mock()
+        mock_msg.__setitem__ = Mock()
+        mock_xmpp.make_message.return_value = mock_msg
+
+        mock_msg.send = Mock()
+
+        main.XMPP = mock_xmpp
+
+        post1 = loadPost("unknown_update.json")
+        post1['created_at'] = datetime.fromisoformat(post1['created_at'].replace("Z", "+00:00"))
+
+        self.mastodon.status.return_value = Status(**post1)
+
+        # Got update
+        listener = main.mastodon_listeners[MASTODON_ID].listener
+        m = listener.process_update(post1)
+        main._mastodon_process_reply_process(MASTODON_ID, m, 'update')
+
+        mock_xmpp.make_message.assert_called_once_with(
+            XMPP_JID,
+            "@https://libranet.de/profile/wthinker:\n@Anonymous, @test @mamohin Это потому, что мир состоит в основном из право-левацких уклонистов. )",
+            mfrom='home@megagate.lenovo.myhome',
+            mtype='chat'
+        )
+
+        mock_msg.send.assert_called_once()
+        mock_msg.__setitem__.assert_called_once()
+
+        message = self.message_store.get_messages_for_user(MASTODON_ID)
+        self.assertEqual(['1234567-1'], message)
+
+        message = self.message_store.get_messages_for_user_by_thread(MASTODON_ID, '1234567-0')
+        self.assertEqual(0, len(message))
+
+        self.message_store.drop_database()
+
+    def test_05_update(self):
         mock_xmpp = Mock()
         mock_msg = Mock()
         mock_msg.__setitem__ = Mock()
@@ -203,7 +262,7 @@ class TestNotification(unittest.TestCase):
         listener = main.mastodon_listeners[MASTODON_ID].listener
         m = listener.process_update(post0)
         main._mastodon_process_reply_process(MASTODON_ID, m, 'update')
-        
+
         mock_xmpp.make_message.assert_called_once_with(
             XMPP_JID,
             "@test2:\ntest message",
@@ -222,7 +281,7 @@ class TestNotification(unittest.TestCase):
 
         self.message_store.drop_database()
 
-    def test_05_own_update_other(self):
+    def test_06_own_update_other(self):
         """Get update with our own post we posted from other client (web, etc.). Message isn't in DB"""
         # Should be sent to xmpp as start of new thread
 
@@ -251,7 +310,7 @@ class TestNotification(unittest.TestCase):
         message = self.message_store.get_messages_for_user_by_thread(MASTODON_ID, '3091105-0')
         self.assertEqual(1, len(message))
 
-    def test_06_own_update(self):
+    def test_07_own_update(self):
         """Get update with our own post. It's already in DB"""
         # Should be ignored
 
@@ -269,17 +328,24 @@ class TestNotification(unittest.TestCase):
         listener = main.mastodon_listeners[MASTODON_ID].listener
         m = listener.process_update(post0)
         main._mastodon_process_reply_process(MASTODON_ID, m, 'update')
-        
+
         mock_xmpp.make_message.assert_not_called()
 
-    def test_07_own_update_as_reply(self):
+    def test_08_own_update_as_reply(self):
         """Get update with our own reply from other client (web, etc.). Message isn't in DB"""
         # Should be sent to xmpp as part of thread
 
-        mock_xmpp = Mock()
         mock_msg = Mock()
         mock_msg.__setitem__ = Mock()
-        mock_xmpp.make_message.return_value = mock_msg
+        mock_xmpp = Mock()
+        mock_plugin = Mock()
+
+        mock_msg.send = Mock()
+
+        mock_plugin.make_reply = Mock(return_value=mock_msg)
+
+        mock_xmpp.plugin = Mock()
+        mock_xmpp.plugin.get = Mock(return_value=mock_plugin)
 
         main.XMPP = mock_xmpp
 
@@ -290,13 +356,20 @@ class TestNotification(unittest.TestCase):
         listener = main.mastodon_listeners[MASTODON_ID].listener
         m = listener.process_update(post0)
         main._mastodon_process_reply_process(MASTODON_ID, m, 'update')
-        
-        mock_xmpp.make_message.assert_called_once_with(
-            XMPP_JID,
-            "@test: my own reply to somebody",
+ 
+        mock_plugin.make_reply.assert_called_once_with(
+            reply_to='3091105-0@megagate.lenovo.myhome',
+            mbody="@test: my own reply to somebody",
+            reply_id='3091105-0',
+            quoted_nick='@test@example.com',
+            fallback='@test: start post',
             mfrom='3091105-0@megagate.lenovo.myhome',
-            mtype='chat'
+            mtype='chat',
+            mto='test@xmpp.org'
         )
+
+        mock_msg.send.assert_called_once()
+        mock_msg.__setitem__.assert_called_once()
 
         message = self.message_store.get_messages_for_user_by_thread(MASTODON_ID, '3091105-0')
         self.assertEqual(['3091105-1', '3091105-0'], message)
