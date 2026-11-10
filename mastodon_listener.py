@@ -489,18 +489,43 @@ class MastodonUser:
         except MastodonNotFoundError as e:
             raise NotFoundError() from e
 
-    def status_post(self, status, visibility='public', in_reply_to_id=None):
+    def status_post(self, status, visibility='public', in_reply_to_id=None,
+                    media_ids=None):
         try:
             res = self.mastodon.status_post(
                 status=status,
                 in_reply_to_id=in_reply_to_id,
-                visibility=visibility
+                visibility=visibility,
+                media_ids=media_ids
             )
             return res
 
         except MastodonNotFoundError as e:
             print("NotFoundError")
             raise NotFoundError() from e
+
+        except MastodonAPIError as e:
+            print("API Error:", str(e))
+            raise APIError(e) from e
+
+        except MastodonNetworkError as e:
+            print("Network error")
+            raise NetworkError() from e
+
+    def media_post(self, media_file, mime_type=None, file_name=None):
+        try:
+            return self.mastodon.media_post(
+                media_file,
+                mime_type=mime_type,
+                file_name=file_name)
+
+        except MastodonNotFoundError as e:
+            print("NotFoundError")
+            raise APIError(str(e) or 'Media upload failed') from e
+
+        except MastodonIllegalArgumentError as e:
+            print("Illegal argument:", str(e))
+            raise APIError(str(e)) from e
 
         except MastodonAPIError as e:
             print("API Error:", str(e))

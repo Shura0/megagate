@@ -2,6 +2,39 @@ import re
 from slixmpp.componentxmpp import ComponentXMPP
 import text_constants
 
+OOB_NS = 'jabber:x:oob'
+
+
+def _oob_url(msg):
+    """Get the jabber:x:oob URL from a message stanza.
+
+    Uses the XEP-0066 plugin when available, but also parses the raw XML so
+    the upload link is still found with other slixmpp versions or when the
+    client puts <url> in no namespace.
+    """
+    try:
+        url = msg['oob']['url']
+    except (KeyError, TypeError, AttributeError):
+        url = None
+    if url:
+        return str(url).strip() or None
+
+    xml = getattr(msg, 'xml', None)
+    if xml is None:
+        return None
+    elements = xml.findall('{%s}x' % OOB_NS)
+    if not elements:
+        elements = [child for child in xml
+                    if child.tag == 'x' or child.tag.endswith('}x')]
+    for element in elements:
+        for child in element:
+            if child.tag.rsplit('}', 1)[-1] != 'url':
+                continue
+            value = (child.text or '').strip()
+            if value.startswith(('http://', 'https://')):
+                return value
+    return None
+
 
 class Component(ComponentXMPP):
 
@@ -11,6 +44,7 @@ class Component(ComponentXMPP):
         self.add_event_handler("message", self.message)
         self.add_event_handler("reactions", self.reactions)
         self.register_plugin('xep_0461')
+        self.register_plugin('xep_0066')
         self.index = 0
         self.queue = None
         self.users = []
@@ -30,11 +64,17 @@ class Component(ComponentXMPP):
     def message(self, msg):
         if msg.get('type') == 'error':
             return
-        body = msg.get('body')
+        body = msg.get('body') or ''
+        oob = _oob_url(msg)
         print("Got message '" + body + "' from " + str(msg.get('from')))
+        if oob:
+            print("  OOB upload link: " + oob)
+        elif getattr(msg, 'xml', None) is not None:
+            print("  no OOB; stanza children: " +
+                  str([child.tag for child in msg.xml]))
         jid = re.sub(r'/.+$', '', str(msg['from']))
         to = re.sub(r'/.+$', '', str(msg['to']))
-        self.queue.put({'jid': jid, 'body': body, 'to': to})
+        self.queue.put({'jid': jid, 'body': body, 'to': to, 'oob': oob})
 
     def reactions(self, msg):
         reactions = msg['reactions']

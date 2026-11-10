@@ -60,5 +60,26 @@ All work woth the gate is separated to 4 different roster contacts.
     *w* - get www link to the thread   
 
 
+### Attachments
+
+You can attach up to 4 images or videos to a post. Upload a file with your
+XMPP client (XEP-0363 HTTP Upload) and send the resulting link to
+**new@mastodon.xmmg.ru** or to a thread contact. The gate answers
+`<n> images received.` / `Write a post and the image(s) will be attached`.
+The next text message in that chat is published with the files attached.
+
+Attachment commands for new@ and thread chats:
+
+*da* - delete the last attached file, answers "N images left to attach"
+*pa* - print the list of attached files
+*h* - help
+
+Only images and videos are accepted, no more than 4 per chat. Attachments of
+new@ and of each thread are stored separately. If a stored link can not be
+downloaded when posting, it is removed from the list and the post is not sent.
+Files are downloaded to a temporary directory `/tmp/<jid>/` and deleted right
+after the post is sent or rejected.
+
+
 ### Questions?
 xmpp:shura0@yax.im
