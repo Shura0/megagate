@@ -8,21 +8,29 @@ OOB_NS = 'jabber:x:oob'
 def _oob_url(msg):
     """Get the jabber:x:oob URL from a message stanza.
 
-    Uses the XEP-0066 plugin when available, but also parses the raw XML so
-    the upload link is still found with other slixmpp versions or when the
-    client puts <url> in no namespace.
-    """
-    try:
-        url = msg['oob']['url']
-    except (KeyError, TypeError, AttributeError):
-        url = None
-    if url:
-        return str(url).strip() or None
+    Parses the raw XML instead of going through msg['oob'], because the
+    slixmpp XEP-0066 plugin creates an empty <x xmlns="jabber:x:oob"/>
+    element in the stanza as a side effect of being read. That fabrication
+    would make every subsequent call believe an OOB element is present and
+    turn a normal post with a bare URL into an upload.
 
+    Some servers (Prosody, for one) strip the <url> child while keeping the
+    empty <x xmlns="jabber:x:oob"/> element. In that case the upload URL is
+    the only thing in the body, so use it as the OOB link. The fallback is
+    only used when an OOB element is actually present, otherwise a normal
+    text post that happens to be a bare URL would be treated as an upload.
+    """
     xml = getattr(msg, 'xml', None)
     if xml is None:
-        return None
-    elements = xml.findall('{%s}x' % OOB_NS)
+        # Not a real stanza (dict-like test double): no XML to inspect, so
+        # take the URL straight from the mapping.
+        try:
+            url = msg['oob']['url']
+        except (KeyError, TypeError, AttributeError):
+            return None
+        return str(url).strip() or None
+    elements = list(xml.findall('{%s}x' % OOB_NS))
+    oob_present = bool(elements)
     if not elements:
         elements = [child for child in xml
                     if child.tag == 'x' or child.tag.endswith('}x')]
@@ -33,6 +41,17 @@ def _oob_url(msg):
             value = (child.text or '').strip()
             if value.startswith(('http://', 'https://')):
                 return value
+        value = (element.get('url') or '').strip()
+        if value.startswith(('http://', 'https://')):
+            return value
+        value = (element.text or '').strip()
+        if value.startswith(('http://', 'https://')):
+            return value
+
+    if oob_present:
+        body = (msg.get('body') or '').strip()
+        if re.match(r'^https?://\S+$', body):
+            return body
     return None
 
 
