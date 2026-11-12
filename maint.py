@@ -935,7 +935,7 @@ def process_xmpp_config(message):
             elif body == 'users' and user['jid'] == ADMIN_JID:
                 message_text = ''
                 for k, v in mastodon_listeners.items():
-                    if v.stream and v.stream.is_alive():
+                    if v.is_stream_receiving():
                         message_text = message_text + k + '\n'
                 msg = XMPP.make_message(
                     message['jid'],
@@ -1178,15 +1178,32 @@ def disconnected(s):
 
 def process_process():
     while RUN:
-        for k, v in mastodon_listeners.items():
-            result = v.process_timeout()
-            if v.stream and (not v.stream.is_alive()):
-                print("I see a stream is not alive")
-                sleep(2)
-                v.create_listener(update_queue, notification_queue)
-            if result != 0:
-                print("force close by timeout")
-                v.stream.close()
+        for k, v in list(mastodon_listeners.items()):
+            try:
+                if not v.jids:
+                    continue
+                if not v.is_stream_receiving():
+                    # Stream is down: remember when it happened and keep
+                    # fetching new posts/notifications until it is back.
+                    v.mark_disconnected()
+                # Polls while disconnected, and one more time after the
+                # stream is back to fill the gap.
+                v.poll_catch_up()
+
+                if not v.is_stream_alive():
+                    print("I see a stream is not alive")
+                    if not v.create_listener(update_queue, notification_queue):
+                        v.mark_disconnected()
+
+                result = v.process_timeout()
+                if result != 0:
+                    print("force close by timeout")
+                    if v.stream:
+                        v.stream.close()
+                    v.stream = None
+                    v.mark_disconnected()
+            except Exception as e:
+                print("process_process error for " + str(k) + ": " + str(e))
         sleep(2)
     XMPP.send_offline(ADMIN_JID)
     XMPP.disconnect()

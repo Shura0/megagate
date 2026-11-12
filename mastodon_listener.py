@@ -2,6 +2,7 @@
 
 from datetime import datetime
 import re
+import threading
 from time import time
 
 from mastodon import Mastodon, StreamListener, \
@@ -16,11 +17,39 @@ import config
 LOG_FILE = config.LOG_FILE
 TIMEOUT = 60
 
+# Fallback polling (used while the streaming connection is down)
+POLL_ENABLED = getattr(config, 'STREAM_POLL_ENABLED', True)
+POLL_INTERVAL = getattr(config, 'STREAM_POLL_INTERVAL', 30)
+POLL_PAGE_SIZE = getattr(config, 'STREAM_POLL_PAGE_SIZE', 40)
+# Safety net against endless pagination and API rate limits if a server
+# keeps returning new items while catching up.
+POLL_MAX_PAGES = 5
+
 
 def log(text: str):
     if config.LOGGING:
         with open(LOG_FILE, 'a') as f:
             f.write(text + '\n')
+
+
+def id_sort_key(value):
+    """Chronological ordering for opaque mastodon ids.
+
+    Vanilla Mastodon ids are numeric strings, so the documented way to sort
+    them is by length and then lexically. Non-numeric ids of other server
+    implementations still get a stable, best-effort order.
+    """
+    value = '' if value is None else str(value)
+    return (len(value), value)
+
+
+def max_id(first, second):
+    """Return the newer of two mastodon ids."""
+    if not first:
+        return second
+    if not second:
+        return first
+    return second if id_sort_key(second) > id_sort_key(first) else first
 
 
 class NotFoundError(MastodonNotFoundError):
@@ -154,7 +183,6 @@ class MastodonListener(StreamListener):
 
         s = re.sub(r"\s+\n", "\n", m.text).rstrip()
         m.text = s
-        self.lastbeat = int(time())
         return m
 
     def process_notification(self, status):
@@ -283,6 +311,18 @@ class MastodonUser:
         self.update_q = None
         self.notification_q = None
 
+        # Fallback polling state
+        self.disconnected_at = None
+        self.last_poll_time = 0
+        self.last_update_id = None
+        self.last_notification_id = None
+        self.poll_interval = POLL_INTERVAL
+        self.poll_page_size = POLL_PAGE_SIZE
+        self._polling = False
+        self._poll_lock = threading.Lock()
+        self._markers_initializing = False
+        self._marker_lock = threading.Lock()
+
     def close_listener(self):
         if self.stream:
             # print(type(self.stream))
@@ -304,6 +344,11 @@ class MastodonUser:
 
     def create_listener(self, update_queue=0, notification_queue=0):
         try:
+            # Remember where the feeds ended before the stream starts, so a
+            # later outage can be filled in exactly from this point. This is
+            # done in the background: on an unreachable server the requests
+            # may block for a while and must not stall reconnects.
+            self.init_stream_markers()
             self.listener = MastodonListener(self.mastodon_id, self.jids, self.on_update, self.on_notification)
             self.stream = self.mastodon.stream_user(
                 self.listener, run_async=True, timeout=20, reconnect_async=True)
@@ -325,22 +370,226 @@ class MastodonUser:
             self.notification_q = notification_queue
         return 1
 
-    def on_update(self, status):
+    def init_stream_markers(self):
+        """Start background initialization of the feed markers."""
+        if not self.mastodon:
+            return
+        if self.last_update_id is not None \
+                and self.last_notification_id is not None:
+            return
+        if self._markers_initializing:
+            return
+        self._markers_initializing = True
+        t = threading.Thread(
+            target=self.init_stream_markers_worker,
+            name='markers_' + str(self.mastodon_id),
+            daemon=True)
+        t.start()
+
+    def init_stream_markers_worker(self):
+        """Set high-water marks to the newest feed items (best effort)."""
+        try:
+            if self.last_update_id is None:
+                try:
+                    statuses = self.mastodon.timeline_home(limit=1)
+                    if statuses:
+                        self.remember_id('update', statuses[0].get('id'))
+                except Exception as e:
+                    print("Could not get home timeline marker for "
+                          + str(self.mastodon_id) + ": " + str(e))
+            if self.last_notification_id is None:
+                try:
+                    notifications = self.mastodon.notifications(limit=1)
+                    if notifications:
+                        self.remember_id(
+                            'notification', notifications[0].get('id'))
+                except Exception as e:
+                    print("Could not get notifications marker for "
+                          + str(self.mastodon_id) + ": " + str(e))
+        finally:
+            self._markers_initializing = False
+
+    def remember_id(self, kind, value):
+        if value is None:
+            return
+        with self._marker_lock:
+            if kind == 'update':
+                self.last_update_id = max_id(self.last_update_id, value)
+            else:
+                self.last_notification_id = max_id(
+                    self.last_notification_id, value)
+
+    def is_stream_alive(self):
+        return bool(self.stream and self.stream.is_alive())
+
+    def is_stream_receiving(self):
+        """True only while the stream connection is established and flowing."""
+        if not self.is_stream_alive():
+            return False
+        try:
+            if hasattr(self.stream, 'is_receiving') and not self.stream.is_receiving():
+                return False
+        except Exception as e:
+            print("Stream state check failed for " + str(self.mastodon_id)
+                  + ": " + str(e))
+            return False
+        # A connection can be "receiving" but silently stuck: no heartbeat
+        # means the server is not sending anything anymore.
+        if self.listener and self.listener.got_heartbeat:
+            if int(time()) - self.listener.lastbeat > TIMEOUT:
+                return False
+        return True
+
+    def mark_disconnected(self):
+        if self.disconnected_at is None:
+            self.disconnected_at = int(time())
+            self.last_poll_time = 0
+            print("stream disconnected for " + str(self.mastodon_id)
+                  + ", starting catch-up polling")
+
+    def mark_connected(self):
+        if self.disconnected_at is not None:
+            self.disconnected_at = None
+            print("stream reconnected for " + str(self.mastodon_id)
+                  + ", catch-up polling stopped")
+
+    def poll_catch_up(self):
+        """Start an async catch-up poll if the stream was disconnected.
+
+        Polling continues, at most once per ``poll_interval``, until a poll
+        starts while the stream is already receiving again.
+        """
+        if not POLL_ENABLED:
+            # Polling is off, so there is no gap to fill: just forget the
+            # disconnect once the stream is back.
+            if self.is_stream_receiving():
+                self.mark_connected()
+            return
+        if self.disconnected_at is None:
+            return
+        if not self.jids or not self.mastodon or not self.listener:
+            return
+        if time() - self.last_poll_time < self.poll_interval:
+            return
+
+        with self._poll_lock:
+            if self._polling:
+                return
+            self._polling = True
+            self.last_poll_time = time()
+            started_connected = self.is_stream_receiving()
+
+        print("catch-up poll for " + str(self.mastodon_id))
+        t = threading.Thread(
+            target=self.poll_worker,
+            args=(started_connected,),
+            name='poll_' + str(self.mastodon_id),
+            daemon=True)
+        t.start()
+
+    def poll_worker(self, started_connected=False):
+        success = False
+        try:
+            self.poll_updates()
+            self.poll_notifications()
+            success = True
+        except (MastodonNetworkError, exceptions.ConnectionError) as e:
+            print("catch-up poll network error for " + str(self.mastodon_id)
+                  + ": " + str(e))
+        except Exception as e:
+            print("catch-up poll error for " + str(self.mastodon_id)
+                  + ": " + str(e))
+        finally:
+            with self._poll_lock:
+                self._polling = False
+            # Only a poll that began after the stream was back proves that
+            # the gap is closed; a poll started during the outage might have
+            # fetched its data before the connection was restored.
+            if success and started_connected and self.is_stream_receiving():
+                self.mark_connected()
+
+    def poll_updates(self):
+        """Fetch home feed posts newer than the last seen one."""
+        if self.update_q is None:
+            return
+        if self.last_update_id is None:
+            # No marker yet: take the newest page, duplicates are filtered
+            # by the message store on the consumer side.
+            statuses = list(self.mastodon.timeline_home(
+                limit=self.poll_page_size) or [])
+            statuses.sort(key=lambda s: id_sort_key(s.get('id')))
+            for status in statuses:
+                self.on_update(status, from_poll=True)
+            return
+
+        cursor = self.last_update_id
+        for _ in range(POLL_MAX_PAGES):
+            fetched = list(self.mastodon.timeline_home(
+                min_id=cursor, limit=self.poll_page_size) or [])
+            statuses = [s for s in fetched
+                        if str(s.get('id')) != str(cursor)]
+            if not statuses:
+                break
+            statuses.sort(key=lambda s: id_sort_key(s.get('id')))
+            for status in statuses:
+                self.on_update(status, from_poll=True)
+            cursor = statuses[-1].get('id')
+            if len(fetched) < self.poll_page_size:
+                break
+        self.remember_id('update', cursor)
+
+    def poll_notifications(self):
+        """Fetch notifications newer than the last seen one."""
+        if self.notification_q is None:
+            return
+        if self.last_notification_id is None:
+            # Nothing was seen before, so start from now instead of
+            # replaying a whole page of old notifications.
+            notifications = list(self.mastodon.notifications(limit=1) or [])
+            if notifications:
+                self.remember_id('notification', notifications[0].get('id'))
+            return
+
+        cursor = self.last_notification_id
+        for _ in range(POLL_MAX_PAGES):
+            fetched = list(self.mastodon.notifications(
+                min_id=cursor, limit=self.poll_page_size) or [])
+            notifications = [n for n in fetched
+                             if str(n.get('id')) != str(cursor)]
+            if not notifications:
+                break
+            notifications.sort(key=lambda n: id_sort_key(n.get('id')))
+            for notification in notifications:
+                self.on_notification(notification, from_poll=True)
+            cursor = notifications[-1].get('id')
+            if len(fetched) < self.poll_page_size:
+                break
+        self.remember_id('notification', cursor)
+
+    def on_update(self, status, from_poll=False):
         print("!UPDATE to " + self.mastodon_id + ":")
         # print(status)
         # status_json = json.dumps(status, indent=4, sort_keys=True, default=str)
+        if not from_poll and self.listener:
+            self.listener.lastbeat = int(time())
         m = self.listener.process_update(status)
-        self.update_q.put({'mid': self.mastodon_id, 'status': m, 'm': self})
+        if self.update_q is not None:
+            self.update_q.put({'mid': self.mastodon_id, 'status': m, 'm': self})
+        self.remember_id('update', status.get('id'))
         # mq.putMessage("m:" + self.mid, status_json)
         # def process_update(data: dict, mastodon_id:str) -> dict:
 
-    def on_notification(self, status):
+    def on_notification(self, status, from_poll=False):
         print("!NOTIFICATION to " + self.mastodon_id + ":")
         # print(status)
         # status_json = json.dumps(status, indent=4, sort_keys=True, default=str)
+        if not from_poll and self.listener:
+            self.listener.lastbeat = int(time())
         m = self.listener.process_notification(status)
-        self.notification_q.put(
-            {'mid': self.mastodon_id, 'status': m, 'm': self})
+        if self.notification_q is not None:
+            self.notification_q.put(
+                {'mid': self.mastodon_id, 'status': m, 'm': self})
+        self.remember_id('notification', status.get('id'))
         # # mq.putMessage("m:" + self.mid, status_json)
         # def process_notification(data:dict, mastodon_id: str) -> str:
 
@@ -445,13 +694,15 @@ class MastodonUser:
         if rest_time > TIMEOUT:
             print("\n" + self.mastodon_id + " timeout")
             self.listener.got_heartbeat = 0
+            self.mark_disconnected()
             m = EncodedMessage()
             m.mentions = ''
             m.in_reply_to_id = 0
             m.from_mid = 'error'
             m.text = 'mastodon connetion timeout error for ' + self.mastodon_id
-            self.update_q.put(
-                {'mid': self.mastodon_id, 'status': m, 'm': self})
+            if self.update_q is not None:
+                self.update_q.put(
+                    {'mid': self.mastodon_id, 'status': m, 'm': self})
             # self.close_listener()
             return 1
         return 0
