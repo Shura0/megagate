@@ -598,6 +598,34 @@ class TestOobDetection(unittest.TestCase):
             '<x xmlns="http://jabber.org/protocol/muc#user"/>')
         self.assertIsNone(self._queue(xml)['oob'])
 
+    # The component registers xep_0066, and reading msg['oob'] then makes
+    # slixmpp insert an empty OOB element into the stanza. These two tests
+    # exercise that side effect: production used to treat every bare-URL
+    # message as an upload because of it.
+    def _component_like_message(self, xml_text):
+        from slixmpp import ClientXMPP
+        xmpp = ClientXMPP('probe@example.com/probe', 'secret')
+        xmpp.register_plugin('xep_0066')
+        return xmpp.Message(xml=ET.fromstring(xml_text))
+
+    def test_10_bare_body_url_without_oob_is_not_an_upload(self):
+        xml = VACUUM_UPLOAD_XML.replace(
+            '<x xmlns="jabber:x:oob">\n      <url>' + UPLOAD_URL +
+            '</url>\n    </x>', '')
+        msg = self._component_like_message(xml)
+        self.assertEqual(msg.xml.findall('{jabber:x:oob}x'), [])
+        # reading msg['oob'] fabricates an empty element, but the URL must
+        # still not be taken from the body
+        self.assertIsNone(gxmpp._oob_url(msg))
+        self.assertIsNone(gxmpp._oob_url(msg))
+
+    def test_11_empty_oob_falls_back_with_plugin_registered(self):
+        xml = VACUUM_UPLOAD_XML.replace(
+            '<x xmlns="jabber:x:oob">\n      <url>' + UPLOAD_URL +
+            '</url>\n    </x>', '<x xmlns="jabber:x:oob"/>')
+        msg = self._component_like_message(xml)
+        self.assertEqual(gxmpp._oob_url(msg), UPLOAD_URL)
+
 
 class OneShotQueue:
     def __init__(self, item):
