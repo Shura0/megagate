@@ -171,7 +171,7 @@ class MessageStore:
         # text=re.sub(r'([^"])"',r'\1""',text)
         # text = re.sub(r'"', r'""', text)
         print("Search for '" + text + "'")
-        text = ("%" + text + "%")
+        text = '%' + text + '%'
         sql = "SELECT * FROM Messages WHERE message LIKE %s AND mid = %s AND feed = %s ORDER BY receive_time DESC, date DESC LIMIT 1"
         print("SELECT * FROM Messages WHERE message LIKE {} AND mid = {} AND feed = {} ORDER BY date DESC LIMIT 1".format(text, str(mid), str(feed)))
         cursor = self.db.cursor(dictionary=True)

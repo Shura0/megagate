@@ -110,9 +110,19 @@ To attach files (up to 4 images or videos): upload a file in your XMPP
 client and send it to this chat. The gate replies "N images received".
 Then write the post text - the files are attached to it.
 
-da - delete the last attached file, shows how many are left
-pa - print the list of attached files
+da - (delete attach) delete the last attached file, shows how many are left
+pa - (print attaches) print the list of attached files
 h - this help
 
 You cannot publish media without text.
+'''
+
+NEW_COMMAND_NOT_FOUND = '''Command not found
+
+Messages shorter than 3 symbols are not published.
+Send any longer text to publish it as a new status.
+
+da - (delete attach) delete the last attached file
+pa - (print attaches) print the list of attached files
+h - this help
 '''

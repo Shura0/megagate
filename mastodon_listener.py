@@ -7,7 +7,8 @@ from time import time
 
 from mastodon import Mastodon, StreamListener, \
     MastodonNotFoundError, MastodonAPIError, MastodonUnauthorizedError, \
-    MastodonNetworkError, MastodonIllegalArgumentError, MastodonVersionError
+    MastodonNetworkError, MastodonIllegalArgumentError, MastodonVersionError, \
+    MastodonRatelimitError
 
 from requests import exceptions
 
@@ -50,6 +51,17 @@ def max_id(first, second):
     if not second:
         return first
     return second if id_sort_key(second) > id_sort_key(first) else first
+
+
+def is_rate_limit_error(error):
+    """True when the error is HTTP 429 (rate limit), not a real failure."""
+    if isinstance(error, MastodonRatelimitError):
+        return True
+    response = getattr(error, 'response', None)
+    if response is not None:
+        return getattr(response, 'status_code', None) == 429
+    # MastodonAPIError keeps the HTTP status among its arguments.
+    return 429 in getattr(error, 'args', ())
 
 
 class NotFoundError(MastodonNotFoundError):
@@ -320,6 +332,13 @@ class MastodonUser:
         self.poll_page_size = POLL_PAGE_SIZE
         self._polling = False
         self._poll_lock = threading.Lock()
+        # Fallback polling only makes sense after the stream has been tried:
+        # if no stream connection was ever attempted, polling must not start.
+        self.stream_attempted = False
+        # Set after a polling failure other than rate limiting (429). While
+        # it is set, this account is not polled at all until its stream
+        # reconnects: there is no point hammering an unreachable server.
+        self.poll_stopped = False
         self._markers_initializing = False
         self._marker_lock = threading.Lock()
 
@@ -343,6 +362,8 @@ class MastodonUser:
             pass
 
     def create_listener(self, update_queue=0, notification_queue=0):
+        # From here on a polling fallback may run if the connection fails.
+        self.stream_attempted = True
         try:
             # Remember where the feeds ended before the stream starts, so a
             # later outage can be filled in exactly from this point. This is
@@ -448,6 +469,7 @@ class MastodonUser:
                   + ", starting catch-up polling")
 
     def mark_connected(self):
+        self.poll_stopped = False
         if self.disconnected_at is not None:
             self.disconnected_at = None
             print("stream reconnected for " + str(self.mastodon_id)
@@ -459,9 +481,20 @@ class MastodonUser:
         Polling continues, at most once per ``poll_interval``, until a poll
         starts while the stream is already receiving again.
         """
+        if not self.stream_attempted:
+            # The stream has not been tried yet: the first connection may
+            # still deliver everything, so a catch-up poll would be early.
+            return
         if not POLL_ENABLED:
             # Polling is off, so there is no gap to fill: just forget the
             # disconnect once the stream is back.
+            if self.is_stream_receiving():
+                self.mark_connected()
+            return
+        if self.poll_stopped:
+            # A previous poll failed for a reason other than rate limiting
+            # (usually the server is unreachable). Do not retry until the
+            # stream itself reconnects, which proves the server is back.
             if self.is_stream_receiving():
                 self.mark_connected()
             return
@@ -493,12 +526,20 @@ class MastodonUser:
             self.poll_updates()
             self.poll_notifications()
             success = True
-        except (MastodonNetworkError, exceptions.ConnectionError) as e:
-            print("catch-up poll network error for " + str(self.mastodon_id)
-                  + ": " + str(e))
         except Exception as e:
-            print("catch-up poll error for " + str(self.mastodon_id)
-                  + ": " + str(e))
+            if is_rate_limit_error(e):
+                # 429 is temporary: keep the fallback running and retry on
+                # the next interval.
+                print("catch-up poll rate limited for "
+                      + str(self.mastodon_id) + ": " + str(e))
+            else:
+                # Network or server error: polling would only repeat the
+                # same failure. Stop for this account until the stream
+                # reconnects (a new outage will enable polling again).
+                self.poll_stopped = True
+                print("catch-up poll failed for " + str(self.mastodon_id)
+                      + ", polling stopped until stream reconnects: "
+                      + str(e))
         finally:
             with self._poll_lock:
                 self._polling = False

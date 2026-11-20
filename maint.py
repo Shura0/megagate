@@ -452,6 +452,17 @@ def process_xmpp_message_new(message):
         msg.send()
         return
 
+    # Very short messages are almost always a mistyped command or an
+    # accidental send. Refuse them instead of publishing a status.
+    if len(body.strip()) < 3:
+        msg = XMPP.make_message(
+            message['jid'],
+            text_constants.NEW_COMMAND_NOT_FOUND,
+            mfrom='new@' + HOST,
+            mtype='chat')
+        msg.send()
+        return
+
     mastodon = mastodon_listeners.get(user['mid'])
     if not mastodon:
         return
@@ -1077,6 +1088,11 @@ async def process_xmpp(event):
                     if re.match(r'(h(elp)?|da|pa)$', message['body'], re.I):
                         process_xmpp_message_new(message)
                         continue
+                    # Check the user's own text before the group mention is
+                    # prepended, so short accidental messages are refused too.
+                    if len(message['body'].strip()) < 3:
+                        process_xmpp_message_new(message)
+                        continue
                     res = re.match(r'(.+)\|new@', message['to'])
                     group = res.group(1)
                     _group = group.replace('#', '@')
@@ -1185,7 +1201,10 @@ def process_process():
                 if not v.is_stream_receiving():
                     # Stream is down: remember when it happened and keep
                     # fetching new posts/notifications until it is back.
-                    v.mark_disconnected()
+                    # Before the first connection attempt there is no gap
+                    # to fill, so the state is not marked as disconnected.
+                    if getattr(v, 'stream_attempted', True):
+                        v.mark_disconnected()
                 # Polls while disconnected, and one more time after the
                 # stream is back to fill the gap.
                 v.poll_catch_up()
