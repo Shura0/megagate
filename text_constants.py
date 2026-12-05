@@ -30,7 +30,7 @@ will open message with such text in separate chat dialog
 Also reactions are possible.
 👍 - reblog message
 ❤ or ★ - like message
-💬 or 🗨 - open message thread
+💬 or 🗨 or 👀 - open message thread
 
 h - this help
 

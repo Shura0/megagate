@@ -115,7 +115,7 @@ class Component(ComponentXMPP):
                     'reaction': 'like',
                     'to': to,
                     'id': reactions['id']})
-            elif i.get_value() == '🗨' or i.get_value() == '💬':
+            elif i.get_value() == '🗨' or i.get_value() == '💬' or i.get_value() == '👀':
                 print('Thread')
                 self.queue.put({
                     'jid': jid,
