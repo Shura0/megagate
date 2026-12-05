@@ -183,7 +183,7 @@ class TestPolling(unittest.TestCase):
 
         self.assertEqual(user.disconnected_at, 1000)
 
-    def test_poll_worker_keeps_polling_on_error(self):
+    def test_poll_worker_stops_polling_on_network_error(self):
         user = make_user(update_q=Queue(), notification_q=Queue())
         user.stream = FakeStream()
         user.disconnected_at = 1000
@@ -192,10 +192,76 @@ class TestPolling(unittest.TestCase):
 
         user.poll_worker(started_connected=True)
 
+        self.assertTrue(user.poll_stopped)
         self.assertEqual(user.disconnected_at, 1000)
+
+    def test_poll_worker_stops_polling_on_server_error(self):
+        user = make_user(update_q=Queue(), notification_q=Queue())
+        user.disconnected_at = 1000
+        user.poll_updates = Mock(side_effect=mastodon_listener.MastodonAPIError(
+            'Mastodon API returned error', 500, 'Internal Server Error', None))
+        user.poll_notifications = Mock()
+
+        user.poll_worker(started_connected=True)
+
+        self.assertTrue(user.poll_stopped)
+
+    def test_poll_worker_keeps_polling_on_rate_limit_error(self):
+        user = make_user(update_q=Queue(), notification_q=Queue())
+        user.stream = FakeStream()
+        user.disconnected_at = 1000
+        user.poll_updates = Mock(
+            side_effect=mastodon_listener.MastodonRatelimitError('slow down'))
+        user.poll_notifications = Mock()
+
+        user.poll_worker(started_connected=True)
+
+        self.assertFalse(user.poll_stopped)
+        self.assertEqual(user.disconnected_at, 1000)
+
+    def test_poll_worker_keeps_polling_on_api_429(self):
+        user = make_user(update_q=Queue(), notification_q=Queue())
+        user.disconnected_at = 1000
+        user.poll_updates = Mock(side_effect=mastodon_listener.MastodonAPIError(
+            'Mastodon API returned error', 429, 'Too Many Requests', None))
+        user.poll_notifications = Mock()
+
+        user.poll_worker(started_connected=True)
+
+        self.assertFalse(user.poll_stopped)
+        self.assertEqual(user.disconnected_at, 1000)
+
+    def test_poll_catch_up_skips_polling_after_error(self):
+        user = make_user(update_q=Queue(), notification_q=Queue())
+        user.stream_attempted = True
+        user.stream = FakeStream(receiving=False)
+        user.disconnected_at = 1000
+        user.last_poll_time = 0
+        user.poll_stopped = True
+        user.poll_worker = Mock()
+
+        with patch('mastodon_listener.time', return_value=1000), \
+                patch('mastodon_listener.threading.Thread') as thread:
+            user.poll_catch_up()
+
+        thread.assert_not_called()
+
+    def test_poll_catch_up_resumes_after_stream_is_back(self):
+        user = make_user(update_q=Queue(), notification_q=Queue())
+        user.stream_attempted = True
+        user.stream = FakeStream()
+        user.disconnected_at = 1000
+        user.poll_stopped = True
+        user.poll_worker = Mock()
+
+        user.poll_catch_up()
+
+        self.assertFalse(user.poll_stopped)
+        self.assertIsNone(user.disconnected_at)
 
     def test_poll_catch_up_respects_interval(self):
         user = make_user(update_q=Queue(), notification_q=Queue())
+        user.stream_attempted = True
         user.disconnected_at = 1000
         user.last_poll_time = 990
         user.poll_worker = Mock()
@@ -208,6 +274,7 @@ class TestPolling(unittest.TestCase):
 
     def test_poll_catch_up_starts_worker(self):
         user = make_user(update_q=Queue(), notification_q=Queue())
+        user.stream_attempted = True
         user.stream = FakeStream(receiving=False)
         user.disconnected_at = 1000
         user.last_poll_time = 0
@@ -219,6 +286,20 @@ class TestPolling(unittest.TestCase):
 
         thread.assert_called_once()
         self.assertEqual(thread.call_args.kwargs['args'], (False,))
+
+    def test_poll_catch_up_does_not_start_before_stream_is_attempted(self):
+        user = make_user(update_q=Queue(), notification_q=Queue())
+        user.disconnected_at = 1000
+        user.last_poll_time = 0
+        user.poll_worker = Mock()
+
+        self.assertFalse(user.stream_attempted)
+        with patch('mastodon_listener.time', return_value=1000), \
+                patch('mastodon_listener.threading.Thread') as thread:
+            user.poll_catch_up()
+
+        thread.assert_not_called()
+        self.assertEqual(user.disconnected_at, 1000)
 
 
 class TestMarkers(unittest.TestCase):
@@ -251,6 +332,16 @@ class TestMarkers(unittest.TestCase):
         self.assertEqual(
             thread.call_args.kwargs['target'],
             user.init_stream_markers_worker)
+
+    def test_create_listener_marks_stream_as_attempted(self):
+        user = make_user()
+        self.assertFalse(user.stream_attempted)
+        user.mastodon.stream_user.side_effect = mastodon_listener.NetworkError()
+
+        with patch('mastodon_listener.threading.Thread'):
+            self.assertEqual(user.create_listener(Queue(), Queue()), 0)
+
+        self.assertTrue(user.stream_attempted)
 
     def test_stream_event_moves_marker_and_heartbeat(self):
         user = make_user(update_q=Queue(), notification_q=Queue())
@@ -343,6 +434,22 @@ class TestProcessProcess(unittest.TestCase):
 
         self._run_one_iteration()
 
+        user.create_listener.assert_called_once_with(
+            maint.update_queue, maint.notification_queue)
+
+    def test_stream_not_attempted_yet_is_not_marked_disconnected(self):
+        user = Mock()
+        user.jids = {'tester@xmpp.local'}
+        user.stream_attempted = False
+        user.is_stream_receiving.return_value = False
+        user.is_stream_alive.return_value = False
+        user.create_listener.return_value = 1
+        user.process_timeout.return_value = 0
+        maint.mastodon_listeners['tester@example.com'] = user
+
+        self._run_one_iteration()
+
+        user.mark_disconnected.assert_not_called()
         user.create_listener.assert_called_once_with(
             maint.update_queue, maint.notification_queue)
 

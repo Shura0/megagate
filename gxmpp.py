@@ -1,8 +1,22 @@
 import re
 from slixmpp.componentxmpp import ComponentXMPP
+from slixmpp.stanza import Presence
 import text_constants
 
 OOB_NS = 'jabber:x:oob'
+
+
+def build_status_presence(jid, thread_jid, name, stream=None):
+    """Build an available presence with the thread name as status text.
+
+    A component cannot push roster items to a user (the server rejects it),
+    but it can send presence from its own JIDs. Putting the name in <status>
+    avoids the subscription request that a nickname in 'subscribe' presence
+    would cause in Conversations.
+    """
+    presence = Presence(sto=jid, sfrom=thread_jid, stream=stream)
+    presence['status'] = name
+    return presence
 
 
 def _oob_url(msg):
@@ -79,6 +93,11 @@ class Component(ComponentXMPP):
 
     def attach_queue(self, q):
         self.queue = q
+
+    def set_thread_name(self, jid, thread_jid, name):
+        """Announce a thread contact's name as presence status text."""
+        build_status_presence(jid, thread_jid, name, stream=self).send()
+        print("set presence status of " + thread_jid + " to " + name)
 
     def message(self, msg):
         if msg.get('type') == 'error':

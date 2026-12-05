@@ -228,7 +228,8 @@ class TestAttachmentCommands(FlowTestCase):
     def test_06_help(self):
         main.process_xmpp_message_new(
             {'jid': JID, 'body': 'help', 'to': 'new@' + HOST})
-        self.assertIn('da - delete the last attached file', self.texts()[-1])
+        self.assertIn('delete the last attached file', self.texts()[-1])
+        self.assertIn('print the list of attached files', self.texts()[-1])
 
     def test_07_thread_scope(self):
         self.add('https://upload/t.png', scope='12345')

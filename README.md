@@ -22,6 +22,11 @@ All work woth the gate is separated to 4 different roster contacts.
 
     For new posts. All text you send here will be posted in mastodon
 
+    Messages shorter than 3 symbols are not published: the gate answers
+    "Command not found" together with a short help. Commands: *h* - help,
+    *da* - delete the last attached file, *pa* - print the list of
+    attached files.
+
 
 3. home@mastodon.xmmg.ru
 
@@ -59,6 +64,12 @@ All work woth the gate is separated to 4 different roster contacts.
     *.* - get full thread   
     *w* - get www link to the thread   
 
+    A thread contact is named after the first 80 characters of the thread's
+    first message. The gate sends that text as the status message of an
+    available presence from the contact's own JID, so clients can show it as
+    the contact's status. The contact's JID remains
+    `<id>@mastodon.xmmg.ru` and is what the gate uses for routing.
+
 
 ### Attachments
 
@@ -79,6 +90,68 @@ new@ and of each thread are stored separately. If a stored link can not be
 downloaded when posting, it is removed from the list and the post is not sent.
 Files are downloaded to a temporary directory `/tmp/<jid>/` and deleted right
 after the post is sent or rejected.
+
+
+### Test client for attachments (`attach_bot.py`)
+
+`attach_bot.py` is a small headless XMPP **client** (not a component) with
+XEP-0363 attachment support. It is meant to be the other party when testing
+attachments with a desktop client such as Vacuum-IM on a real server.
+
+It logs in with a normal JID and password, uploads files through the server's
+HTTP upload service, and sends the link both in the message body and in an
+`<x xmlns="jabber:x:oob"><url>...</url></x>` element. Incoming messages are
+logged with their body, OOB URL and every URL found in the body; files are
+downloaded and acknowledged with the gate's wording.
+
+Setup:
+
+```sh
+cp attach_bot.example.json attach_bot.json
+$EDITOR attach_bot.json        # set jid, password, peers/default_peer
+python3 attach_bot.py -c attach_bot.json --check
+python3 attach_bot.py -c attach_bot.json
+```
+
+Sending a file:
+
+* drop it into `attach_bot/outbox/` and wait for the next poll, or
+* name it `<jid>__filename.ext` (for example
+  `vacuum@example.com__photo.jpg`) to choose the recipient, or
+* list it under `send_on_start` to send it right after connecting.
+
+Logs:
+
+* `attach_bot/bot.log` - readable event log;
+* `attach_bot/stanzas.log` - every raw XMPP stanza in both directions
+  (this is the file to compare between Vacuum and Conversations);
+* `attach_bot/events.jsonl` - one JSON object per received/sent attachment.
+
+Received files are stored in `attach_bot/inbox/`. If you are allowed as an
+admin in the config, you can also send a file with `!send <path>` (only paths
+inside `send_root`), and use `!ping`, `!info` and `!help`.
+
+
+### Catch-up polling
+
+Mastodon is read through its streaming API. If a server drops the stream, the
+gate remembers the disconnect time and keeps trying to reconnect. While the
+stream is down it also polls the home timeline and notifications (from the
+last item it has seen) every `STREAM_POLL_INTERVAL` seconds, so posts are not
+lost. Polling is a fallback only: it never starts before the stream has tried
+to connect at least once, and it stops once the stream is confirmed to be
+receiving again (one last poll fills the gap up to that moment).
+
+If a poll fails for any reason other than HTTP 429 (rate limit), polling for
+that account is stopped until the stream reconnects, so an unreachable server
+is not hammered every 30 seconds. Rate limit errors (429) are retried on the
+next interval.
+
+Settings in `config.py`:
+
+* `STREAM_POLL_ENABLED` - enable the fallback (default `True`)
+* `STREAM_POLL_INTERVAL` - seconds between catch-up requests (default `30`)
+* `STREAM_POLL_PAGE_SIZE` - items per request, up to the server maximum of 40
 
 
 ### Questions?

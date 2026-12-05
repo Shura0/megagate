@@ -61,6 +61,9 @@ attachments_lock = threading.Lock()
 TEST_MODE = 0
 XMPP = None
 RUN = 1
+THREAD_NAME_LEN = 80
+thread_names_lock = threading.Lock()
+thread_names_sent = set()
 # MTHREADS=[]
 
 
@@ -107,6 +110,29 @@ def attachment_list(items: list) -> str:
     return text_constants.ATTACHMENT_LIST.format(
         items='\n'.join('%d. %s' % (i + 1, a['url'])
                         for i, a in enumerate(items)))
+
+
+def set_thread_contact_name(jid, thread_id, text):
+    """Name a thread contact after the first 80 chars of the thread's first
+    message. The name is announced once per (user, thread) as presence
+    status text from the thread contact's JID (a component cannot push
+    roster items to a user).
+    Naming errors never break message delivery.
+    """
+    thread_jid = str(thread_id) + '@' + HOST
+    name = re.sub(r'\s+', ' ', (text or '').strip())[:THREAD_NAME_LEN]
+    if not name:
+        name = str(thread_id)
+    key = (jid, str(thread_id))
+    with thread_names_lock:
+        if key in thread_names_sent:
+            return
+        try:
+            XMPP.set_thread_name(jid, thread_jid, name)
+            thread_names_sent.add(key)
+            print("named thread contact " + thread_jid + " as " + name)
+        except Exception as e:
+            print("Could not name thread contact: " + str(e))
 
 
 async def process_update(event):
@@ -1463,6 +1489,7 @@ def _mastodon_process_reply_process(mid, message, tp='update'):
             # Own post from other client (web, etc.)
             # Should start new thread
             thread_id = _m.id
+            set_thread_contact_name(jid, thread_id, _m.text)
 
     msg = XMPP.make_message(jid,
                             _m.text,
@@ -1526,6 +1553,8 @@ def mastodon_get_thread_process(jid, mes_x):
         msg.send()
 
         return
+
+    set_thread_contact_name(jid, thread_messages[0].id, thread_messages[0].text)
 
     message_store = get_message_store()
     for _m in thread_messages:
