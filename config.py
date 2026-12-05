@@ -15,3 +15,9 @@ XMPP_PORT = 5347
 LOGGING = True
 LOG_FILE = 'mastodon_messages.log'
 ADMIN_JID = 'admin@lenovo.myhome'
+
+# Fallback polling for home feed and notifications when the streaming
+# connection is down. Polling stops as soon as the stream is receiving again.
+STREAM_POLL_ENABLED = True
+STREAM_POLL_INTERVAL = 30  # seconds between catch-up requests
+STREAM_POLL_PAGE_SIZE = 40  # posts/notifications per request (server max is 40)

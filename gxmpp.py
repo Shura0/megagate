@@ -1,6 +1,72 @@
 import re
 from slixmpp.componentxmpp import ComponentXMPP
+from slixmpp.stanza import Presence
 import text_constants
+
+OOB_NS = 'jabber:x:oob'
+
+
+def build_status_presence(jid, thread_jid, name, stream=None):
+    """Build an available presence with the thread name as status text.
+
+    A component cannot push roster items to a user (the server rejects it),
+    but it can send presence from its own JIDs. Putting the name in <status>
+    avoids the subscription request that a nickname in 'subscribe' presence
+    would cause in Conversations.
+    """
+    presence = Presence(sto=jid, sfrom=thread_jid, stream=stream)
+    presence['status'] = name
+    return presence
+
+
+def _oob_url(msg):
+    """Get the jabber:x:oob URL from a message stanza.
+
+    Parses the raw XML instead of going through msg['oob'], because the
+    slixmpp XEP-0066 plugin creates an empty <x xmlns="jabber:x:oob"/>
+    element in the stanza as a side effect of being read. That fabrication
+    would make every subsequent call believe an OOB element is present and
+    turn a normal post with a bare URL into an upload.
+
+    Some servers (Prosody, for one) strip the <url> child while keeping the
+    empty <x xmlns="jabber:x:oob"/> element. In that case the upload URL is
+    the only thing in the body, so use it as the OOB link. The fallback is
+    only used when an OOB element is actually present, otherwise a normal
+    text post that happens to be a bare URL would be treated as an upload.
+    """
+    xml = getattr(msg, 'xml', None)
+    if xml is None:
+        # Not a real stanza (dict-like test double): no XML to inspect, so
+        # take the URL straight from the mapping.
+        try:
+            url = msg['oob']['url']
+        except (KeyError, TypeError, AttributeError):
+            return None
+        return str(url).strip() or None
+    elements = list(xml.findall('{%s}x' % OOB_NS))
+    oob_present = bool(elements)
+    if not elements:
+        elements = [child for child in xml
+                    if child.tag == 'x' or child.tag.endswith('}x')]
+    for element in elements:
+        for child in element:
+            if child.tag.rsplit('}', 1)[-1] != 'url':
+                continue
+            value = (child.text or '').strip()
+            if value.startswith(('http://', 'https://')):
+                return value
+        value = (element.get('url') or '').strip()
+        if value.startswith(('http://', 'https://')):
+            return value
+        value = (element.text or '').strip()
+        if value.startswith(('http://', 'https://')):
+            return value
+
+    if oob_present:
+        body = (msg.get('body') or '').strip()
+        if re.match(r'^https?://\S+$', body):
+            return body
+    return None
 
 
 class Component(ComponentXMPP):
@@ -11,6 +77,7 @@ class Component(ComponentXMPP):
         self.add_event_handler("message", self.message)
         self.add_event_handler("reactions", self.reactions)
         self.register_plugin('xep_0461')
+        self.register_plugin('xep_0066')
         self.index = 0
         self.queue = None
         self.users = []
@@ -27,14 +94,25 @@ class Component(ComponentXMPP):
     def attach_queue(self, q):
         self.queue = q
 
+    def set_thread_name(self, jid, thread_jid, name):
+        """Announce a thread contact's name as presence status text."""
+        build_status_presence(jid, thread_jid, name, stream=self).send()
+        print("set presence status of " + thread_jid + " to " + name)
+
     def message(self, msg):
         if msg.get('type') == 'error':
             return
-        body = msg.get('body')
+        body = msg.get('body') or ''
+        oob = _oob_url(msg)
         print("Got message '" + body + "' from " + str(msg.get('from')))
+        if oob:
+            print("  OOB upload link: " + oob)
+        elif getattr(msg, 'xml', None) is not None:
+            print("  no OOB; stanza children: " +
+                  str([child.tag for child in msg.xml]))
         jid = re.sub(r'/.+$', '', str(msg['from']))
         to = re.sub(r'/.+$', '', str(msg['to']))
-        self.queue.put({'jid': jid, 'body': body, 'to': to})
+        self.queue.put({'jid': jid, 'body': body, 'to': to, 'oob': oob})
 
     def reactions(self, msg):
         reactions = msg['reactions']
@@ -56,7 +134,7 @@ class Component(ComponentXMPP):
                     'reaction': 'like',
                     'to': to,
                     'id': reactions['id']})
-            elif i.get_value() == '🗨' or i.get_value() == '💬':
+            elif i.get_value() == '🗨' or i.get_value() == '💬' or i.get_value() == '👀':
                 print('Thread')
                 self.queue.put({
                     'jid': jid,

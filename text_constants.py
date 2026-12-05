@@ -30,7 +30,7 @@ will open message with such text in separate chat dialog
 Also reactions are possible.
 👍 - reblog message
 ❤ or ★ - like message
-💬 or 🗨 - open message thread
+💬 or 🗨 or 👀 - open message thread
 
 h - this help
 
@@ -48,6 +48,13 @@ m - get list of mentions
 rr - reblog FIRST message in thread
 h - this help
 text - post answer on last message
+
+da - delete the last attached file
+pa - print the list of attached files
+
+To attach files (up to 4 images or videos), upload a file in your XMPP
+client and send it to this chat. Then write your answer - the files are
+attached to it.
 
 > quotation
 text
@@ -85,4 +92,37 @@ Please add this contact to your roster. The contact is for managing your mastodo
 Type 'help' for help
 Please enter your mastodon server name with command 'server'. For example:
 server mastodon.social
+'''
+
+ATTACHMENT_RECEIVED = "{n} image{plural} received.\nWrite a post and the image(s) will be attached"
+ATTACHMENT_LIMIT = 'Not more than 4 images'
+ATTACHMENT_NOT_MEDIA = 'Only images and videos can be attached'
+ATTACHMENT_FETCH_ERROR = 'Could not fetch the file from the link'
+ATTACHMENT_POST_ERROR = 'Could not attach {url}: {error}\nThe link was removed from the list'
+ATTACHMENT_UNSUPPORTED = 'Files can be attached only in new@ and thread chats'
+ATTACHMENT_EMPTY = 'No images to attach'
+ATTACHMENT_LIST = 'Attached files:\n{items}'
+ATTACHMENT_LEFT = '{n} images left to attach'
+
+NEW_HELP_MESSAGE = '''HELP
+Send any text here to publish it as a new status.
+To attach files (up to 4 images or videos): upload a file in your XMPP
+client and send it to this chat. The gate replies "N images received".
+Then write the post text - the files are attached to it.
+
+da - (delete attach) delete the last attached file, shows how many are left
+pa - (print attaches) print the list of attached files
+h - this help
+
+You cannot publish media without text.
+'''
+
+NEW_COMMAND_NOT_FOUND = '''Command not found
+
+Messages shorter than 3 symbols are not published.
+Send any longer text to publish it as a new status.
+
+da - (delete attach) delete the last attached file
+pa - (print attaches) print the list of attached files
+h - this help
 '''

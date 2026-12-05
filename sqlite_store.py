@@ -4,6 +4,7 @@
 
 import sqlite3
 import re
+from time import time
 
 
 def dict_factory(cursor: object, row: object) -> object:
@@ -39,6 +40,15 @@ class MessageStore:
             a = self.cursor.fetchall()
             if a:
                 print('ok')
+        self.cursor.execute(
+            "CREATE TABLE IF NOT EXISTS 'Attachments'(" +
+            "`id` INTEGER PRIMARY KEY AUTOINCREMENT, `jid` TEXT NOT NULL, " +
+            "`scope` TEXT NOT NULL, `url` TEXT NOT NULL, `mime` TEXT NOT NULL, " +
+            "`filename` TEXT, `created_at` INTEGER NOT NULL)")
+        self.cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_attachments_jid_scope " +
+            "ON 'Attachments' (`jid`, `scope`)")
+        self.db.commit()
 
     def add_message(self, message, url, author, mentions, visibility, id, mid, date, receive_time, feed='home'):
         try:
@@ -113,4 +123,52 @@ class MessageStore:
 
     def del_messages_by_mid(self, mid):
         self.cursor.execute("DELETE FROM 'Messages' WHERE mid= (?)", [mid])
+        self.db.commit()
+
+    def add_attachment(self, jid: str, scope: str, url: str, mime: str,
+                       filename: str = None):
+        """Store an uploaded file URL. Returns id, or None if already stored."""
+        sql = "SELECT id FROM 'Attachments' WHERE jid=? AND scope=? AND url=? LIMIT 1"
+        self.cursor.execute(sql, (jid, str(scope), url))
+        if self.cursor.fetchone():
+            print("Attachment already stored")
+            return None
+        sql = ("INSERT INTO 'Attachments' (jid, scope, url, mime, filename, created_at) "
+               "VALUES (?, ?, ?, ?, ?, ?)")
+        self.cursor.execute(
+            sql, (jid, str(scope), url, mime, filename, int(time() * 1000)))
+        new_id = self.cursor.lastrowid
+        self.db.commit()
+        return new_id
+
+    def get_attachments(self, jid: str, scope: str):
+        sql = "SELECT * FROM 'Attachments' WHERE jid=? AND scope=? ORDER BY id ASC"
+        self.cursor.execute(sql, (jid, str(scope)))
+        return self.cursor.fetchall()
+
+    def count_attachments(self, jid: str, scope: str) -> int:
+        sql = "SELECT COUNT(*) AS cnt FROM 'Attachments' WHERE jid=? AND scope=?"
+        self.cursor.execute(sql, (jid, str(scope)))
+        row = self.cursor.fetchone()
+        return int(row['cnt']) if row else 0
+
+    def del_last_attachment(self, jid: str, scope: str) -> int:
+        """Delete the most recently added attachment, return how many remain."""
+        sql = ("DELETE FROM 'Attachments' WHERE id = (SELECT id FROM 'Attachments' "
+               "WHERE jid=? AND scope=? ORDER BY id DESC LIMIT 1)")
+        self.cursor.execute(sql, (jid, str(scope)))
+        self.db.commit()
+        return self.count_attachments(jid, scope)
+
+    def del_attachment(self, attachment_id):
+        self.cursor.execute("DELETE FROM 'Attachments' WHERE id=?", (attachment_id,))
+        self.db.commit()
+
+    def del_attachments(self, jid: str, scope: str):
+        self.cursor.execute(
+            "DELETE FROM 'Attachments' WHERE jid=? AND scope=?", (jid, str(scope)))
+        self.db.commit()
+
+    def del_attachments_by_jid(self, jid: str):
+        self.cursor.execute("DELETE FROM 'Attachments' WHERE jid=?", (jid,))
         self.db.commit()

@@ -1,0 +1,46 @@
+{
+  "_comment": "Copy to attach_bot.json, fill in jid/password, then run: python3 attach_bot.py -c attach_bot.json",
+  "jid": "attach-bot@example.com",
+  "password": "CHANGE-ME",
+  "host": null,
+  "port": 5222,
+  "resource": "attach-bot",
+
+  "_comment_tls": "ssl_verify false is only for test servers with a self-signed certificate. ca_file pins a custom CA.",
+  "ssl_verify": true,
+  "ca_file": null,
+
+  "_comment_upload": "null = discover the XEP-0363 service via disco. Or set it explicitly.",
+  "upload_service": null,
+
+  "_comment_peers": "Bare JIDs this bot talks to. default_peer is used for files dropped into outbox.",
+  "peers": ["vacuum@example.com"],
+  "default_peer": "vacuum@example.com",
+
+  "_comment_admins": "Only these JIDs may use !ping/!info/!send. Usually your own account.",
+  "admins": ["vacuum@example.com"],
+  "auto_subscribe": true,
+  "allow_remote_send": false,
+  "send_root": ".",
+
+  "_comment_dirs": "Relative paths are resolved against this config file's directory.",
+  "inbox_dir": "attach_bot/inbox",
+  "outbox_dir": "attach_bot/outbox",
+  "sent_dir": "attach_bot/sent",
+  "failed_dir": "attach_bot/failed",
+  "log_file": "attach_bot/bot.log",
+  "stanza_log_file": "attach_bot/stanzas.log",
+  "events_file": "attach_bot/events.jsonl",
+
+  "debug": false,
+  "debug_xml": true,
+  "auto_ack": true,
+  "download_incoming": true,
+  "download_body_urls": true,
+  "max_download_mb": 200,
+  "outbox_poll_interval": 3,
+  "reconnect_delay": 10,
+
+  "_comment_send_on_start": "Optional: files sent as soon as the bot connects. Supports globs. Remove or empty the list for normal use.",
+  "send_on_start": []
+}

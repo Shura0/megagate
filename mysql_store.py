@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 
 import sys
+from time import time
+
 import mysql.connector
 from mysql.connector import errorcode
 
@@ -93,6 +95,31 @@ class MessageStore:
             except Exception as e:
                 print(f"Cannot create message table: {0}" % e)
                 sys.exit(1)
+        self.cursor.execute(
+            "SELECT table_name FROM information_schema.TABLES WHERE TABLE_TYPE = 'BASE TABLE' AND TABLE_NAME='Attachments' AND TABLE_SCHEMA=DATABASE()")
+        res = self.cursor.fetchall()
+        if not res:
+            print("Attachments table is not exist.\nCreating...", end=' ')
+            try:
+                self.cursor.execute('''
+                    CREATE TABLE `Attachments` (
+                        `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+                        `jid` VARCHAR(255) NOT NULL,
+                        `scope` VARCHAR(64) NOT NULL,
+                        `url` VARCHAR(1024) NOT NULL,
+                        `mime` VARCHAR(128) NOT NULL,
+                        `filename` VARCHAR(255) DEFAULT NULL,
+                        `created_at` BIGINT UNSIGNED NOT NULL,
+                        PRIMARY KEY (`id`),
+                        KEY `jid_scope` (`jid`, `scope`)
+                    ) ENGINE = InnoDB
+                    DEFAULT CHARSET = utf8mb4
+                    COLLATE = utf8mb4_unicode_ci
+                ''')
+                print("ok")
+            except Exception as e:
+                print("Cannot create attachments table: " + str(e))
+                sys.exit(1)
         self.cursor.close()
 
     def add_message(self, message, url, author, mentions, visibility, id, mid, date, receive_time, feed='home'):
@@ -144,7 +171,7 @@ class MessageStore:
         # text=re.sub(r'([^"])"',r'\1""',text)
         # text = re.sub(r'"', r'""', text)
         print("Search for '" + text + "'")
-        text = ("%" + text + "%")
+        text = '%' + text + '%'
         sql = "SELECT * FROM Messages WHERE message LIKE %s AND mid = %s AND feed = %s ORDER BY receive_time DESC, date DESC LIMIT 1"
         print("SELECT * FROM Messages WHERE message LIKE {} AND mid = {} AND feed = {} ORDER BY date DESC LIMIT 1".format(text, str(mid), str(feed)))
         cursor = self.db.cursor(dictionary=True)
@@ -221,6 +248,93 @@ class MessageStore:
         cursor.execute("DELETE FROM Messages WHERE mid= %s", (mid,))
         cursor.close()
         self.db.commit()
+
+    def add_attachment(self, jid: str, scope: str, url: str, mime: str,
+                       filename: str = None):
+        """Store an uploaded file URL. Returns id, or None if already stored."""
+        self.db.commit()
+        cursor = self.db.cursor(dictionary=True, buffered=True)
+        try:
+            cursor.execute(
+                "SELECT id FROM Attachments WHERE jid=%s AND scope=%s AND url=%s LIMIT 1",
+                (jid, str(scope), url))
+            if cursor.fetchone():
+                print("Attachment already stored")
+                return None
+            cursor.execute(
+                "INSERT INTO Attachments (jid, scope, url, mime, filename, created_at) "
+                "VALUES (%s, %s, %s, %s, %s, %s)",
+                (jid, str(scope), url, mime, filename, int(time() * 1000)))
+            new_id = cursor.lastrowid
+            self.db.commit()
+            return new_id
+        finally:
+            cursor.close()
+
+    def get_attachments(self, jid: str, scope: str):
+        self.db.commit()
+        cursor = self.db.cursor(dictionary=True, buffered=True)
+        try:
+            cursor.execute(
+                "SELECT * FROM Attachments WHERE jid=%s AND scope=%s ORDER BY id ASC",
+                (jid, str(scope)))
+            return cursor.fetchall()
+        finally:
+            cursor.close()
+
+    def count_attachments(self, jid: str, scope: str) -> int:
+        self.db.commit()
+        cursor = self.db.cursor(dictionary=True, buffered=True)
+        try:
+            cursor.execute(
+                "SELECT COUNT(*) AS cnt FROM Attachments WHERE jid=%s AND scope=%s",
+                (jid, str(scope)))
+            row = cursor.fetchone()
+            return int(row['cnt']) if row else 0
+        finally:
+            cursor.close()
+
+    def del_last_attachment(self, jid: str, scope: str) -> int:
+        """Delete the most recently added attachment, return how many remain."""
+        self.db.commit()
+        cursor = self.db.cursor(dictionary=True, buffered=True)
+        try:
+            cursor.execute(
+                "SELECT id FROM Attachments WHERE jid=%s AND scope=%s ORDER BY id DESC LIMIT 1",
+                (jid, str(scope)))
+            row = cursor.fetchone()
+            if row:
+                cursor.execute("DELETE FROM Attachments WHERE id=%s", (row['id'],))
+                self.db.commit()
+        finally:
+            cursor.close()
+        return self.count_attachments(jid, scope)
+
+    def del_attachment(self, attachment_id):
+        cursor = self.db.cursor(dictionary=True, buffered=True)
+        try:
+            cursor.execute("DELETE FROM Attachments WHERE id=%s", (attachment_id,))
+            self.db.commit()
+        finally:
+            cursor.close()
+
+    def del_attachments(self, jid: str, scope: str):
+        cursor = self.db.cursor(dictionary=True, buffered=True)
+        try:
+            cursor.execute(
+                "DELETE FROM Attachments WHERE jid=%s AND scope=%s",
+                (jid, str(scope)))
+            self.db.commit()
+        finally:
+            cursor.close()
+
+    def del_attachments_by_jid(self, jid: str):
+        cursor = self.db.cursor(dictionary=True, buffered=True)
+        try:
+            cursor.execute("DELETE FROM Attachments WHERE jid=%s", (jid,))
+            self.db.commit()
+        finally:
+            cursor.close()
 
     def drop_database(self):
         cursor = self.db.cursor(dictionary=True, buffered=True)

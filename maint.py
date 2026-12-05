@@ -12,6 +12,7 @@ import re
 from time import sleep, time
 
 import mastodon_listener
+import attachments
 from mysql_store import MessageStore
 from sqlite_store import MessageStore as SqliteStore
 from mastodon_listener import MastodonUser
@@ -55,10 +56,14 @@ update_queue = Queue()
 xmpp2m_queue = Queue()
 last_timeout_check_time = 0
 mastodon_listeners = {}
+attachments_lock = threading.Lock()
 
 TEST_MODE = 0
 XMPP = None
 RUN = 1
+THREAD_NAME_LEN = 80
+thread_names_lock = threading.Lock()
+thread_names_sent = set()
 # MTHREADS=[]
 
 
@@ -88,6 +93,46 @@ def get_mentions(thread: list) -> str:
     for m in thread:
         mentions.update(m.mentions)
     return " ".join(mentions)
+
+
+def attachment_received(count: int) -> str:
+    return text_constants.ATTACHMENT_RECEIVED.format(
+        n=count, plural='' if count == 1 else 's')
+
+
+def attachment_left(count: int) -> str:
+    return text_constants.ATTACHMENT_LEFT.format(n=count)
+
+
+def attachment_list(items: list) -> str:
+    if not items:
+        return text_constants.ATTACHMENT_EMPTY
+    return text_constants.ATTACHMENT_LIST.format(
+        items='\n'.join('%d. %s' % (i + 1, a['url'])
+                        for i, a in enumerate(items)))
+
+
+def set_thread_contact_name(jid, thread_id, text):
+    """Name a thread contact after the first 80 chars of the thread's first
+    message. The name is announced once per (user, thread) as presence
+    status text from the thread contact's JID (a component cannot push
+    roster items to a user).
+    Naming errors never break message delivery.
+    """
+    thread_jid = str(thread_id) + '@' + HOST
+    name = re.sub(r'\s+', ' ', (text or '').strip())[:THREAD_NAME_LEN]
+    if not name:
+        name = str(thread_id)
+    key = (jid, str(thread_id))
+    with thread_names_lock:
+        if key in thread_names_sent:
+            return
+        try:
+            XMPP.set_thread_name(jid, thread_jid, name)
+            thread_names_sent.add(key)
+            print("named thread contact " + thread_jid + " as " + name)
+        except Exception as e:
+            print("Could not name thread contact: " + str(e))
 
 
 async def process_update(event):
@@ -347,17 +392,109 @@ def process_xmpp_message_home(message):
         msg.send()
 
 
+def process_attachment_upload(message, scope):
+    """Validate and store an uploaded file URL (runs in a worker thread)."""
+    jid = message['jid']
+    to = message['to']
+    url = message['oob']
+    users = db.Db(USERS_DB)
+    user = users.get_user_by_jid(jid)
+    if not user:
+        print("user not found")
+        return
+    try:
+        mime, filename = attachments.probe_media(url)
+    except attachments.NotMediaError:
+        print("not an image or video:", url)
+        msg = XMPP.make_message(
+            jid,
+            text_constants.ATTACHMENT_NOT_MEDIA,
+            mfrom=to,
+            mtype='chat')
+        msg.send()
+        return
+    except attachments.AttachmentError as e:
+        print("attachment fetch error:", e)
+        msg = XMPP.make_message(
+            jid,
+            text_constants.ATTACHMENT_FETCH_ERROR,
+            mfrom=to,
+            mtype='chat')
+        msg.send()
+        return
+
+    message_store = get_message_store()
+    with attachments_lock:
+        if message_store.count_attachments(jid, scope) >= attachments.MAX_ATTACHMENTS:
+            text = text_constants.ATTACHMENT_LIMIT
+        else:
+            message_store.add_attachment(jid, scope, url, mime, filename)
+            text = attachment_received(
+                message_store.count_attachments(jid, scope))
+    msg = XMPP.make_message(
+        jid,
+        text,
+        mfrom=to,
+        mtype='chat')
+    msg.send()
+
+
 def process_xmpp_message_new(message):
     user = users_db.get_user_by_jid(message['jid'])
     if not user:
         return
+    body = message['body']
+
+    if re.match(r'h(elp)?$', body, re.I):
+        msg = XMPP.make_message(
+            message['jid'],
+            text_constants.NEW_HELP_MESSAGE,
+            mfrom='new@' + HOST,
+            mtype='chat')
+        msg.send()
+        return
+
+    if re.match(r'da$', body, re.I):
+        message_store = get_message_store()
+        with attachments_lock:
+            left = message_store.del_last_attachment(
+                message['jid'], 'new')
+        msg = XMPP.make_message(
+            message['jid'],
+            attachment_left(left),
+            mfrom='new@' + HOST,
+            mtype='chat')
+        msg.send()
+        return
+
+    if re.match(r'pa$', body, re.I):
+        message_store = get_message_store()
+        items = message_store.get_attachments(message['jid'], 'new')
+        msg = XMPP.make_message(
+            message['jid'],
+            attachment_list(items),
+            mfrom='new@' + HOST,
+            mtype='chat')
+        msg.send()
+        return
+
+    # Very short messages are almost always a mistyped command or an
+    # accidental send. Refuse them instead of publishing a status.
+    if len(body.strip()) < 3:
+        msg = XMPP.make_message(
+            message['jid'],
+            text_constants.NEW_COMMAND_NOT_FOUND,
+            mfrom='new@' + HOST,
+            mtype='chat')
+        msg.send()
+        return
+
     mastodon = mastodon_listeners.get(user['mid'])
     if not mastodon:
         return
-    body = message['body']
     t = threading.Thread(
         target=mastodon_post_status_process,
-        args=(message['jid'], 0, body, 'public'),
+        args=(message['jid'], 0, body, 'public', 'new'),
         name='mastodon_post_' + message['jid']
     )
     t.start()
@@ -376,7 +513,28 @@ def process_xmpp_message_thread(message):
     print(mid)
     body = message['body']
 
-    if body == '.':
+    if body.upper() == 'DA':
+        message_store = get_message_store()
+        with attachments_lock:
+            left = message_store.del_last_attachment(message['jid'], mid)
+        msg = XMPP.make_message(
+            message['jid'],
+            attachment_left(left),
+            mfrom=str(mid) + '@' + HOST,
+            mtype='chat')
+        msg.send()
+
+    elif body.upper() == 'PA':
+        message_store = get_message_store()
+        items = message_store.get_attachments(message['jid'], mid)
+        msg = XMPP.make_message(
+            message['jid'],
+            attachment_list(items),
+            mfrom=str(mid) + '@' + HOST,
+            mtype='chat')
+        msg.send()
+
+    elif body == '.':
         print("get thread")
         thread = threading.Thread(
             target=mastodon_get_thread_process,
@@ -509,7 +667,8 @@ def process_xmpp_message_thread(message):
                             message['jid'],
                             message_id,  # in_reply_to_id
                             answer,
-                            last_message['visibility']
+                            last_message['visibility'],
+                            mid
                         ),
                         name='mastodon_reblog_' + message['jid']
                     )
@@ -605,6 +764,7 @@ def process_xmpp_config(message):
     else:
         if user['status'] == 'registration':
             if body.startswith('server ') or not mastodon_listeners.get(message['jid']):
+                get_message_store().del_attachments_by_jid(message['jid'])
                 users_db.del_user_by_jid(message['jid'])
                 process_xmpp_config(message)
                 return
@@ -624,6 +784,7 @@ def process_xmpp_config(message):
             if body.startswith('server '):
                 try:
                     mastodon = mastodon_listeners.get(user['mid'])
+                    get_message_store().del_attachments_by_jid(message['jid'])
                     users_db.del_user_by_jid(message['jid'])
                     mastodon.jids.remove(message['jid'])
                     if len(mastodon.jids) < 1:
@@ -811,7 +972,7 @@ def process_xmpp_config(message):
             elif body == 'users' and user['jid'] == ADMIN_JID:
                 message_text = ''
                 for k, v in mastodon_listeners.items():
-                    if v.stream and v.stream.is_alive():
+                    if v.is_stream_receiving():
                         message_text = message_text + k + '\n'
                 msg = XMPP.make_message(
                     message['jid'],
@@ -924,7 +1085,22 @@ async def process_xmpp(event):
             # print("px")
             message = xmpp_queue.get(block=False)
             print("xmpp queue is not empty")
-            if message.get('body'):  # Message
+            if message.get('oob'):  # Uploaded file
+                _scope = attachments.scope_for(message['to'])
+                if _scope:
+                    t = threading.Thread(
+                        target=process_attachment_upload,
+                        args=(message, _scope),
+                        name='attachment_' + message['jid'])
+                    t.start()
+                else:
+                    msg = XMPP.make_message(
+                        message['jid'],
+                        text_constants.ATTACHMENT_UNSUPPORTED,
+                        mtype='chat',
+                        mfrom=message['to'])
+                    msg.send()
+            elif message.get('body'):  # Message
                 print('got xmpp message from ' + message['jid'])
                 if message['to'].startswith('home@'):
                     process_xmpp_message_home(message)
@@ -934,7 +1110,15 @@ async def process_xmpp(event):
                     process_xmpp_message_thread(message)
                 elif message['to'].startswith('config@'):
                     process_xmpp_config(message)
-                elif re.search(r'.+|new@', message['to']):  # new post to group
+                elif re.search(r'\|new@', message['to']):  # new post to group
+                    if re.match(r'(h(elp)?|da|pa)$', message['body'], re.I):
+                        process_xmpp_message_new(message)
+                        continue
+                    # Check the user's own text before the group mention is
+                    # prepended, so short accidental messages are refused too.
+                    if len(message['body'].strip()) < 3:
+                        process_xmpp_message_new(message)
+                        continue
                     res = re.match(r'(.+)\|new@', message['to'])
                     group = res.group(1)
                     _group = group.replace('#', '@')
@@ -966,6 +1150,7 @@ async def process_xmpp(event):
                         print("trying to delete user", message['jid'])
                         users_db.del_user_by_jid(message['jid'])
                         message_store.del_messages_by_mid(user['mid'])
+                        message_store.del_attachments_by_jid(message['jid'])
                         print(mastodon.jids)
                         if len(mastodon.jids) < 1:
                             print("closing stream")
@@ -1035,15 +1220,35 @@ def disconnected(s):
 
 def process_process():
     while RUN:
-        for k, v in mastodon_listeners.items():
-            result = v.process_timeout()
-            if v.stream and (not v.stream.is_alive()):
-                print("I see a stream is not alive")
-                sleep(2)
-                v.create_listener(update_queue, notification_queue)
-            if result != 0:
-                print("force close by timeout")
-                v.stream.close()
+        for k, v in list(mastodon_listeners.items()):
+            try:
+                if not v.jids:
+                    continue
+                if not v.is_stream_receiving():
+                    # Stream is down: remember when it happened and keep
+                    # fetching new posts/notifications until it is back.
+                    # Before the first connection attempt there is no gap
+                    # to fill, so the state is not marked as disconnected.
+                    if getattr(v, 'stream_attempted', True):
+                        v.mark_disconnected()
+                # Polls while disconnected, and one more time after the
+                # stream is back to fill the gap.
+                v.poll_catch_up()
+
+                if not v.is_stream_alive():
+                    print("I see a stream is not alive")
+                    if not v.create_listener(update_queue, notification_queue):
+                        v.mark_disconnected()
+
+                result = v.process_timeout()
+                if result != 0:
+                    print("force close by timeout")
+                    if v.stream:
+                        v.stream.close()
+                    v.stream = None
+                    v.mark_disconnected()
+            except Exception as e:
+                print("process_process error for " + str(k) + ": " + str(e))
         sleep(2)
     XMPP.send_offline(ADMIN_JID)
     XMPP.disconnect()
@@ -1284,6 +1489,7 @@ def _mastodon_process_reply_process(mid, message, tp='update'):
             # Own post from other client (web, etc.)
             # Should start new thread
             thread_id = _m.id
+            set_thread_contact_name(jid, thread_id, _m.text)
 
     msg = XMPP.make_message(jid,
                             _m.text,
@@ -1348,6 +1554,8 @@ def mastodon_get_thread_process(jid, mes_x):
 
         return
 
+    set_thread_contact_name(jid, thread_messages[0].id, thread_messages[0].text)
+
     message_store = get_message_store()
     for _m in thread_messages:
         print(_m.to_dict())
@@ -1375,7 +1583,8 @@ def mastodon_get_thread_process(jid, mes_x):
         msg.send()
 
 
-def mastodon_post_status_process(jid: str, in_reply_to_id: str, status: str, visibility: str):
+def mastodon_post_status_process(jid: str, in_reply_to_id: str, status: str,
+                                 visibility: str, scope: str = 'new'):
     users_db = db.Db(USERS_DB)
     user = users_db.get_user_by_jid(jid)
     if not user:
@@ -1386,7 +1595,39 @@ def mastodon_post_status_process(jid: str, in_reply_to_id: str, status: str, vis
     mentions = []
     feed = 'home'
     message_store = get_message_store()
+    scope = scope or 'new'
+    pending = message_store.get_attachments(jid, scope)
+    media_ids = []
+    temp_files = []
     try:
+        for att in pending:
+            try:
+                path, dl_filename = attachments.download_media(
+                    att['url'], att.get('mime'), att.get('filename'),
+                    tmp_dir=attachments.tmp_dir_for(jid))
+                temp_files.append(path)
+                media = mastodon.media_post(
+                    path,
+                    mime_type=att.get('mime'),
+                    file_name=att.get('filename') or dl_filename)
+            except attachments.AttachmentError as e:
+                print("attachment error:", e)
+                message_store.del_attachment(att['id'])
+                mfrom = 'new@' + HOST if scope == 'new' \
+                    else str(scope) + '@' + HOST
+                msg = XMPP.make_message(
+                    jid,
+                    text_constants.ATTACHMENT_POST_ERROR.format(
+                        url=att['url'], error=str(e)),
+                    mtype='chat',
+                    mfrom=mfrom)
+                msg.send()
+                return
+            if media and media.get('id'):
+                media_ids.append(media['id'])
+        if media_ids:
+            print("attached " + str(len(media_ids)) + " file(s)")
+
         if in_reply_to_id:
             last_message = message_store.get_message_by_id_not_in_home(user['mid'], in_reply_to_id)
             if last_message:
@@ -1399,7 +1640,11 @@ def mastodon_post_status_process(jid: str, in_reply_to_id: str, status: str, vis
                         mentions.remove('@' + user['mid'].lower())
                 except ValueError:
                     pass
-                toot = mastodon.status_post(status=status, in_reply_to_id=in_reply_to_id, visibility=visibility)
+                toot = mastodon.status_post(
+                    status=status,
+                    in_reply_to_id=in_reply_to_id,
+                    visibility=visibility,
+                    media_ids=media_ids or None)
                 message_store.add_message(
                     status,
                     toot['url'],
@@ -1412,6 +1657,7 @@ def mastodon_post_status_process(jid: str, in_reply_to_id: str, status: str, vis
                     int(time() * 1000),
                     feed
                 )
+                message_store.del_attachments(jid, scope)
 
                 return
                 
@@ -1425,7 +1671,10 @@ def mastodon_post_status_process(jid: str, in_reply_to_id: str, status: str, vis
                 msg.send()
                 return
 
-        toot = mastodon.status_post(status=status, visibility=visibility)
+        toot = mastodon.status_post(
+            status=status,
+            visibility=visibility,
+            media_ids=media_ids or None)
         feed = toot['id']
 
         message_store.add_message(
@@ -1440,6 +1689,7 @@ def mastodon_post_status_process(jid: str, in_reply_to_id: str, status: str, vis
             int(time() * 1000),
             feed
         )
+        message_store.del_attachments(jid, scope)
         msg = XMPP.make_message(
             jid,
             status,
@@ -1473,6 +1723,8 @@ def mastodon_post_status_process(jid: str, in_reply_to_id: str, status: str, vis
             mtype='chat',
             mfrom='new' + '@' + HOST)
         msg.send()
+    finally:
+        attachments.remove_temp_files(temp_files)
 
 
 def mastodon_reblog_fav_status_process(action, jid, mes_x):
