@@ -193,6 +193,23 @@ because answers (reactions) use it to point to the exact message.
   alias → open thread. All four share `_normalize_emoji()`, which drops
   U+FE0E/U+FE0F and U+1F3FB–U+1F3FF. Tests: `tests/test_reactions.py`.
 
+## Feature memory: quotations when loading a thread (2026-12-17)
+
+Opening a thread now quotes the original message for every status that is a
+reply, the same way live answers do.
+
+- `maint.make_quoted_reply_message()` builds the XEP-0461 reply stanza
+  (`quoted_nick` = first stored mention, `fallback` = `make_quotation()` of the
+  stored message, `reply_id` = mastodon id). Both `_mastodon_process_reply_process()`
+  and `mastodon_get_thread_process()` call it, so the two paths cannot drift.
+- In `mastodon_get_thread_process()`, for each status with `in_reply_to_id`,
+  look up the parent with `get_message_by_id_not_in_home(user['mid'], ...)`.
+  Thread messages are added to the store as we iterate (ancestors first), so
+  a parent inside the thread is already there. No parent / no `reply_quotation`
+  → plain `make_message`, as before. Note `reply_quotation` uses the same
+  truthiness check as the live path (DB stores '0'/'1' as text).
+- Tests: `tests/test_thread_quotation.py`.
+
 ## Working agreements
 
 - Keep agent notes in this file (and the Mytetra log); do not move them into

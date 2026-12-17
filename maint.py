@@ -1383,6 +1383,32 @@ def mastodon_register_finish_process(jid, code):
         msg.send()
 
 
+def make_quoted_reply_message(jid, thread_id, status, stored_message):
+    """Build the same quoted reply stanza used for live answers.
+
+    Both the live reply path and thread loading use this, so an answer shown
+    while opening a thread looks exactly like one received in real time.
+    """
+    print("quotation is enabled")
+    mentions = stored_message['mentions'].lower().split(' ')
+    author = ''
+    try:
+        author = mentions.pop(0)
+    except ValueError:
+        pass
+    quotation = make_quotation(stored_message['message'])
+    return XMPP.plugin.get('xep_0461', 'BasePlugin').make_reply(
+        reply_to=str(thread_id) + '@' + HOST,
+        mbody=status.text,
+        reply_id=stored_message['id'],
+        quoted_nick=author,
+        fallback=quotation,
+        mfrom=str(thread_id) + '@' + HOST,
+        mtype='chat',
+        mto=jid
+    )
+
+
 def _mastodon_process_reply_process(mid, message, tp='update'):
     users_db = db.Db(USERS_DB)
     mastodon = mastodon_listeners.get(mid)
@@ -1439,24 +1465,7 @@ def _mastodon_process_reply_process(mid, message, tp='update'):
             thread_id = stored_message['feed']
             print("Got message! Thread " + thread_id)
             if user_settings['reply_quotation']:
-                print("quotation is enabled")
-                mentions = stored_message['mentions'].lower().split(' ')
-                author = ''
-                try:
-                    author = mentions.pop(0)
-                except ValueError:
-                    pass
-                quotation = make_quotation(stored_message['message'])
-                msg = XMPP.plugin.get('xep_0461', 'BasePlugin').make_reply(
-                    reply_to=str(thread_id) + '@' + HOST,
-                    mbody=_m.text,
-                    reply_id=stored_message['id'],
-                    quoted_nick=author,
-                    fallback=quotation,
-                    mfrom=str(thread_id) + '@' + HOST,
-                    mtype='chat',
-                    mto=jid
-                )
+                msg = make_quoted_reply_message(jid, thread_id, _m, stored_message)
                 msg['id'] = make_message_id(_m.id)
                 msg.send()
                 print("reply sent")
@@ -1596,11 +1605,19 @@ def mastodon_get_thread_process(jid, mes_x):
             _m.receive_time,
             thread_messages[0].id
         )
-        msg = XMPP.make_message(
-            jid,
-            _m.text,
-            mtype='chat',
-            mfrom=str(thread_messages[0].id) + '@' + HOST)
+        stored_message = None
+        if user.get('reply_quotation') and _m.in_reply_to_id:
+            stored_message = message_store.get_message_by_id_not_in_home(
+                user['mid'], _m.in_reply_to_id)
+        if stored_message:
+            msg = make_quoted_reply_message(
+                jid, thread_messages[0].id, _m, stored_message)
+        else:
+            msg = XMPP.make_message(
+                jid,
+                _m.text,
+                mtype='chat',
+                mfrom=str(thread_messages[0].id) + '@' + HOST)
 
         msg['id'] = make_message_id(_m.id)
         print(msg)
