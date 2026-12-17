@@ -3,6 +3,7 @@
 
 import asyncio
 import sys
+import uuid
 
 import threading
 
@@ -73,6 +74,27 @@ def get_message_store():
         return MessageStore(MYSQL_HOST, MYSQL_PORT, MYSQL_DATABASE, MYSQL_USERNAME, MYSQL_PASSWORD)
     else:
         return SqliteStore(MESSAGES_DB)
+
+
+def make_message_id(mastodon_id):
+    """Build a unique XMPP message id that still carries the mastodon id.
+
+    Mastodon ids are numeric and stable for a status, so using them alone as
+    XMPP message ids makes clients that reload a thread see the same id over
+    and over.  A random uuid suffix keeps every delivery unique, while the
+    leading mastodon id is kept because answers (reactions) point back to the
+    exact message through it.
+    """
+    return str(mastodon_id) + ':' + str(uuid.uuid4())
+
+
+def mastodon_id_from_message_id(message_id):
+    """Extract the mastodon id from an XMPP message id.
+
+    Accepts both the new "mastodon_id:uuid" format and the old plain
+    mastodon id, so clients with cached message ids keep working.
+    """
+    return str(message_id).split(':', 1)[0]
 
 
 def get_uniq_mids(users: list) -> dict:
@@ -229,7 +251,7 @@ async def process_notification(event):
                         _m.text,
                         mtype='chat',
                         mfrom='home@' + HOST)
-                    msg['id'] = str(_m.id)
+                    msg['id'] = make_message_id(_m.id)
                     msg.send()
 
         except Empty:
@@ -1025,23 +1047,24 @@ def process_xmpp_reaction_home(message):
         msg.send()
         return
 
-    toot = message_store.get_message_by_id(user['mid'], message['id'])
+    mid_id = mastodon_id_from_message_id(message['id'])
+    toot = message_store.get_message_by_id(user['mid'], mid_id)
     if toot:
         if message['reaction'] == 'reblog':
-            print("want reblog " + str(message['jid']) + ' ' + str(message['id']))
+            print("want reblog " + str(message['jid']) + ' ' + str(mid_id))
             threading.Thread(
                 target=mastodon_reblog_fav_status_process,
-                args=('r', message['jid'], message['id']),
+                args=('r', message['jid'], mid_id),
                 name='mastodon_reblog_' + message['jid']).start()
         elif message['reaction'] == 'like':
             threading.Thread(
                 target=mastodon_reblog_fav_status_process,
-                args=('f', message['jid'], message['id']),
+                args=('f', message['jid'], mid_id),
                 name='mastodon_fav_' + message['jid']).start()
         elif message['reaction'] == 'thread':
             threading.Thread(
                 target=mastodon_get_thread_process,
-                args=(message['jid'], message['id']),
+                args=(message['jid'], mid_id),
                 name='mastodon_get_thread_' + message['jid']).start()
 
 
@@ -1057,23 +1080,24 @@ def process_xmpp_reaction_thread(message):
     mid = re.findall(r'^(\d.+)@', message['to'])[0]
     print(mid)
 
-    toot = message_store.get_message_by_id(user['mid'], message['id'])
+    mid_id = mastodon_id_from_message_id(message['id'])
+    toot = message_store.get_message_by_id(user['mid'], mid_id)
 
     if toot:
         if message['reaction'] == 'reblog':
             threading.Thread(
                 target=mastodon_reblog_fav_status_process,
-                args=('r', message['jid'], message['id']),
+                args=('r', message['jid'], mid_id),
                 name='mastodon_reblog_' + message['jid']).start()
         elif message['reaction'] == 'like':
             threading.Thread(
                 target=mastodon_reblog_fav_status_process,
-                args=('f', message['jid'], message['id']),
+                args=('f', message['jid'], mid_id),
                 name='mastodon_fav_' + message['jid']).start()
         elif message['reaction'] == 'thread':
             threading.Thread(
                 target=mastodon_get_thread_process,
-                args=(message['jid'], message['id']),
+                args=(message['jid'], mid_id),
                 name='mastodon_get_thread_' + message['jid']).start()
 
 
@@ -1433,7 +1457,7 @@ def _mastodon_process_reply_process(mid, message, tp='update'):
                     mtype='chat',
                     mto=jid
                 )
-                msg['id'] = str(_m.id)
+                msg['id'] = make_message_id(_m.id)
                 msg.send()
                 print("reply sent")
 
@@ -1462,7 +1486,7 @@ def _mastodon_process_reply_process(mid, message, tp='update'):
                     mfrom=str(thread_id) + '@' + HOST,
                     mtype='chat')
 
-                msg['id'] = str(_m.id)
+                msg['id'] = make_message_id(_m.id)
                 msg.send()
 
                 message_store.add_message(
@@ -1495,7 +1519,7 @@ def _mastodon_process_reply_process(mid, message, tp='update'):
                             _m.text,
                             mfrom=str(thread_id) + '@' + HOST,
                             mtype='chat')
-    msg['id'] = str(_m.id)
+    msg['id'] = make_message_id(_m.id)
     msg.send()
 
     message_store.add_message(
@@ -1578,7 +1602,7 @@ def mastodon_get_thread_process(jid, mes_x):
             mtype='chat',
             mfrom=str(thread_messages[0].id) + '@' + HOST)
 
-        msg['id'] = str(_m.id)
+        msg['id'] = make_message_id(_m.id)
         print(msg)
         msg.send()
 
@@ -1695,7 +1719,7 @@ def mastodon_post_status_process(jid: str, in_reply_to_id: str, status: str,
             status,
             mtype='chat',
             mfrom=str(feed) + '@' + HOST)
-        msg['id'] = str(toot['id'])
+        msg['id'] = make_message_id(toot['id'])
         print(msg)
         msg.send()
 

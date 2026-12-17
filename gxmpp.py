@@ -5,6 +5,49 @@ import text_constants
 
 OOB_NS = 'jabber:x:oob'
 
+# Clients send reaction emoji in many flavours: text presentation (U+2764,
+# U+2605), colour emoji, variation selectors (U+FE0F), and skin tones for
+# hand glyphs. Match the glyph regardless of those decorations.
+HEART_GLYPHS = frozenset('❤♥♡❣🖤🤍🤎💙💚💛💜🧡💖💗💘💝💞💟🫀')
+STAR_GLYPHS = frozenset('★☆⭐🌟✨✪✫✬✭✮✯✰✦✧✴✵✶✷✸✹✺✻⚝⛤🌠💫')
+THUMBS_UP_GLYPHS = frozenset('👍🖒')
+THREAD_GLYPHS = frozenset('💬💭🗨🗩🗪🗫🗬🗭🗮🗯🗰🗱👀')
+_VARIATION_SELECTORS = '\ufe0e\ufe0f'
+_SKIN_TONES = frozenset(chr(cp) for cp in range(0x1F3FB, 0x1F400))
+
+
+def _normalize_emoji(value):
+    return ''.join(ch for ch in value
+                   if ch not in _VARIATION_SELECTORS and ch not in _SKIN_TONES)
+
+
+def is_heart_reaction(value):
+    """True for any heart glyph, with or without decoration."""
+    if not value:
+        return False
+    return any(ch in HEART_GLYPHS for ch in _normalize_emoji(value))
+
+
+def is_star_reaction(value):
+    """True for any star glyph, with or without decoration."""
+    if not value:
+        return False
+    return any(ch in STAR_GLYPHS for ch in _normalize_emoji(value))
+
+
+def is_thumbs_up_reaction(value):
+    """True for 👍/🖒 in any skin tone, with or without decoration."""
+    if not value:
+        return False
+    return any(ch in THUMBS_UP_GLYPHS for ch in _normalize_emoji(value))
+
+
+def is_thread_reaction(value):
+    """True for any speech/thought bubble glyph (and 👀, the old alias)."""
+    if not value:
+        return False
+    return any(ch in THREAD_GLYPHS for ch in _normalize_emoji(value))
+
 
 def build_status_presence(jid, thread_jid, name, stream=None):
     """Build an available presence with the thread name as status text.
@@ -120,22 +163,23 @@ class Component(ComponentXMPP):
         to = re.sub(r'/.+$', '', str(msg['to']))
         print("Got reaction on " + reactions['id'] + " from " + jid)
         for i in reactions:
-            if i.get_value() == '👍':
-                print('reblog')
+            value = i.get_value()
+            if is_thumbs_up_reaction(value):
+                print('reblog: ' + str(value))
                 self.queue.put({
                     'jid': jid,
                     'reaction': 'reblog',
                     'to': to,
                     'id': reactions['id']})
-            elif i.get_value() == '❤' or i.get_value() == '★':
-                print('Like')
+            elif is_heart_reaction(value) or is_star_reaction(value):
+                print('Like: ' + str(value))
                 self.queue.put({
                     'jid': jid,
                     'reaction': 'like',
                     'to': to,
                     'id': reactions['id']})
-            elif i.get_value() == '🗨' or i.get_value() == '💬' or i.get_value() == '👀':
-                print('Thread')
+            elif is_thread_reaction(value):
+                print('Thread: ' + str(value))
                 self.queue.put({
                     'jid': jid,
                     'reaction': 'thread',

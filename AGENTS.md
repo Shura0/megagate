@@ -162,6 +162,37 @@ Delivery history (important):
   No subscribe presence, so no subscription request is generated.
 Tests: `tests/test_thread_contact_name.py`.
 
+## Feature memory: unique XMPP message ids (2026-12-17)
+
+Clients reloading a thread saw the same message ids because the XMPP id was
+the mastodon status id. XMPP ids are now `mastodon_id:uuid` (random uuid4 per
+delivery) so every delivery is unique, while the leading mastodon id is kept
+because answers (reactions) use it to point to the exact message.
+
+- `maint.make_message_id(mastodon_id)` builds the id;
+  `maint.mastodon_id_from_message_id(message_id)` extracts the mastodon id by
+  splitting on the first `:` (also accepts legacy plain ids, so clients with
+  cached ids keep working).
+- All XMPP id assignments in `maint.py` use `make_message_id` (home feed,
+  reply delivery, thread load, own-post echo). The XEP-0461 `reply_id` in
+  `_mastodon_process_reply_process` stays a plain mastodon id.
+- `process_xmpp_reaction_home()` / `process_xmpp_reaction_thread()` parse the
+  incoming reaction id with `mastodon_id_from_message_id()` before DB lookups
+  and reblog/favourite/thread calls — otherwise reactions would break.
+- Tests: `tests/test_message_id.py` (id format/uniqueness, legacy ids, thread
+  reload, reaction parsing).
+- Reactions: the "no like" symptom after deploying the new ids was actually a
+  unicode mismatch, not the id change — clients send `❤️` (U+2764 U+FE0F) but
+  `gxmpp.reactions()` matched only bare `❤`. Now `gxmpp.is_heart_reaction()`
+  strips U+FE0E/U+FE0F and accepts any heart glyph (`❤ ♥ ♡ ❣ 🖤 🤍 🤎`
+  and coloured hearts). `gxmpp.is_star_reaction()` does the same for star
+  glyphs (`★ ☆ ⭐ 🌟 ✨ ✦ …`), all treated as a like.
+  `gxmpp.is_thumbs_up_reaction()` does the same for `👍`/`🖒` (including the
+  5 skin tones) → reblog. `gxmpp.is_thread_reaction()` matches every speech/
+  thought bubble (`💬 💭 🗨 🗩 🗪 🗫 🗬 🗭 🗮 🗯 🗰 🗱`) plus the old `👀`
+  alias → open thread. All four share `_normalize_emoji()`, which drops
+  U+FE0E/U+FE0F and U+1F3FB–U+1F3FF. Tests: `tests/test_reactions.py`.
+
 ## Working agreements
 
 - Keep agent notes in this file (and the Mytetra log); do not move them into
